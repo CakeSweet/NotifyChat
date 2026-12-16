@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -37,17 +38,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Add macOS universal Rust targets
+        if: matrix.platform == 'macos-latest'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: './src-tauri -> target'
 
       - name: Install Linux Tauri system dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -58,10 +60,11 @@ jobs:
             libappindicator3-dev \
             librsvg2-dev \
             patchelf \
-            libssl-dev
+            libssl-dev \
+            xdg-utils
 
       - name: Install npm dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Run unit tests & TypeScript check
         run: |
@@ -69,12 +72,22 @@ jobs:
           npx tsx --test src/shared/chatLogic.test.ts
           npx tsx --test src/shared/twitchIrc.test.ts
 
-      - name: Compile Tauri installers
+      - name: Compile Tauri installers (branch / manual build)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          uploadWorkflowArtifacts: true
+          args: ${{ matrix.args }}
+
+      - name: Compile Tauri installers (tagged release)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
           releaseName: 'NotifyChat ${{ github.ref_name }}'
           releaseBody: 'Desktop installers for Windows (.exe / .msi), macOS (.dmg), and Linux (.AppImage / .deb).'
           releaseDraft: false
