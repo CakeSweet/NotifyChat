@@ -1,0 +1,507 @@
+import {
+  DEFAULT_SETTINGS,
+  INITIAL_SEED_MESSAGES,
+  markMessagesRead,
+  mergeAlertSettings,
+  resolveSoundSelection,
+  shouldTriggerAlert,
+  validateChatMessageInput,
+  type AlertSettings,
+  type AlertSettingsPatch,
+  type AlertTier,
+  type AppView,
+  type ChatMessage,
+  type ChatRole,
+  type CustomSound,
+  type OverlayAlertItem,
+  type WsClientEvent,
+  type WsServerEvent,
+} from '../shared/chatLogic';
+import {
+  normalizeTwitchChannel,
+  parseTwitchIrcLine,
+  type TwitchStatus,
+} from '../shared/twitchIrc';
+
+const STORAGE_KEY = 'notifychat.standalone.v1';
+const CHANNEL_NAME = 'notifychat-standalone-sync';
+const TWITCH_IRC_WS_URL = 'wss://irc-ws.chat.twitch.tv:443';
+
+interface PersistedStandaloneState {
+  messages: ChatMessage[];
+  settings: AlertSettings;
+  twitchChannel: string;
+}
+
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function sanitizeCustomSounds(sounds: unknown): CustomSound[] {
+  if (!Array.isArray(sounds)) return [];
+  const valid: CustomSound[] = [];
+  for (const item of sounds.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 48) : '';
+    const dataUrl = typeof rec.dataUrl === 'string' ? rec.dataUrl : '';
+    const sizeBytes = typeof rec.sizeBytes === 'number' ? rec.sizeBytes : dataUrl.length;
+    const createdAt = typeof rec.createdAt === 'number' ? rec.createdAt : Date.now();
+    if (!id || !name || !dataUrl.startsWith('data:audio/') || dataUrl.length > 2_500_000) {
+      continue;
+    }
+    valid.push({ id, name, dataUrl, sizeBytes, createdAt });
+  }
+  return valid;
+}
+
+function loadStandaloneState(): PersistedStandaloneState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedStandaloneState>;
+      const messages = Array.isArray(parsed.messages)
+        ? parsed.messages.slice(-200).map((m) => ({
+            ...m,
+            read: typeof m.read === 'boolean' ? m.read : true,
+          }))
+        : [...INITIAL_SEED_MESSAGES];
+      const settings = parsed.settings
+        ? mergeAlertSettings(DEFAULT_SETTINGS, {
+            ...parsed.settings,
+            customSounds: sanitizeCustomSounds(parsed.settings.customSounds),
+          })
+        : { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } };
+      const twitchChannel = typeof parsed.twitchChannel === 'string' ? parsed.twitchChannel : '';
+      return { messages, settings, twitchChannel };
+    }
+  } catch {
+    // Fallback to clean state
+  }
+  return {
+    messages: [...INITIAL_SEED_MESSAGES],
+    settings: { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } },
+    twitchChannel: '',
+  };
+}
+
+function saveStandaloneState(state: PersistedStandaloneState): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export type StandaloneSyncEnvelope =
+  | { kind: 'server-event'; event: WsServerEvent; senderId: string }
+  | { kind: 'client-command'; event: WsClientEvent; senderId: string }
+  | { kind: 'ping-presence'; senderId: string }
+  | { kind: 'pong-presence'; senderId: string; twitchStatus: TwitchStatus };
+
+export interface StandaloneController {
+  getSnapshot: () => {
+    messages: ChatMessage[];
+    settings: AlertSettings;
+    twitchStatus: TwitchStatus;
+    connectedCount: number;
+  };
+  connectTwitch: (channelRaw: string) => { ok: boolean; error?: string };
+  disconnectTwitch: () => void;
+  deleteMessage: (messageId: string) => void;
+  clearMessages: () => void;
+  markAsRead: (messageId?: string) => void;
+  triggerTestAlert: (tier?: AlertTier) => void;
+  replayMessageAlert: (messageId: string) => void;
+  updateSettings: (patch: AlertSettingsPatch) => void;
+  destroy: () => void;
+}
+
+export function createStandaloneController(
+  viewRole: AppView,
+  onServerEvent: (event: WsServerEvent) => void
+): StandaloneController {
+  const instanceId = makeId();
+  let state = loadStandaloneState();
+  let lastAlertAt = 0;
+  let twitchSocket: WebSocket | null = null;
+  let reconnectTimer: number | null = null;
+  let connectionTimeout: number | null = null;
+  let twitchStatus: TwitchStatus = {
+    state: 'disconnected',
+    channel: state.twitchChannel,
+  };
+  const knownPeers = new Set<string>([instanceId]);
+
+  const channel: BroadcastChannel | null =
+    typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+  const emitLocalAndPeers = (event: WsServerEvent, includeSelf = true) => {
+    if (includeSelf) {
+      onServerEvent(event);
+    }
+    channel?.postMessage({
+      kind: 'server-event',
+      event,
+      senderId: instanceId,
+    } satisfies StandaloneSyncEnvelope);
+  };
+
+  const setTwitchStatus = (next: TwitchStatus) => {
+    twitchStatus = next;
+    emitLocalAndPeers({ type: 'twitch:status', status: twitchStatus });
+  };
+
+  const disconnectTwitch = (clearChannel = true) => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (connectionTimeout !== null) {
+      window.clearTimeout(connectionTimeout);
+      connectionTimeout = null;
+    }
+    if (twitchSocket) {
+      const old = twitchSocket;
+      twitchSocket = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
+      try {
+        old.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    if (clearChannel) {
+      state.twitchChannel = '';
+      saveStandaloneState(state);
+    }
+    setTwitchStatus({ state: 'disconnected', channel: state.twitchChannel });
+  };
+
+  const pushMessage = (
+    authorRaw: string,
+    textRaw: string,
+    role: ChatRole,
+    tier: AlertTier
+  ) => {
+    const validation = validateChatMessageInput(authorRaw, textRaw);
+    if (!validation.valid) return;
+
+    const now = Date.now();
+    const alertDecision = shouldTriggerAlert(
+      { text: validation.text, tier, role },
+      state.settings,
+      lastAlertAt,
+      now
+    );
+
+    const message: ChatMessage = {
+      id: makeId(),
+      author: validation.author,
+      text: validation.text,
+      role,
+      tier,
+      timestamp: now,
+      soundIdUsed: alertDecision.soundId,
+      read: false,
+    };
+
+    state.messages = [...state.messages, message].slice(-200);
+    let alert: OverlayAlertItem | null = null;
+    if (alertDecision.trigger) {
+      lastAlertAt = now;
+      alert = {
+        id: `alert-${message.id}`,
+        messageId: message.id,
+        author: message.author,
+        text: message.text,
+        role: message.role,
+        tier: message.tier,
+        soundId: alertDecision.soundId,
+        createdAt: now,
+        expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      };
+    }
+
+    saveStandaloneState(state);
+    emitLocalAndPeers({ type: 'chat:message', message, alert });
+  };
+
+  const connectTwitch = (rawChannel: string): { ok: boolean; error?: string } => {
+    const normalized = normalizeTwitchChannel(rawChannel);
+    if (normalized.valid === false) {
+      return { ok: false, error: normalized.error };
+    }
+
+    const targetChannel = normalized.channel;
+    if (viewRole === 'overlay') {
+      channel?.postMessage({
+        kind: 'client-command',
+        event: { type: 'twitch:connect', channel: targetChannel },
+        senderId: instanceId,
+      } satisfies StandaloneSyncEnvelope);
+      return { ok: true };
+    }
+
+    disconnectTwitch(false);
+    state.twitchChannel = targetChannel;
+    saveStandaloneState(state);
+    setTwitchStatus({ state: 'connecting', channel: targetChannel });
+
+    const ws = new WebSocket(TWITCH_IRC_WS_URL);
+    twitchSocket = ws;
+    let lineBuffer = '';
+
+    connectionTimeout = window.setTimeout(() => {
+      if (twitchSocket === ws && twitchStatus.state === 'connecting') {
+        ws.close();
+        setTwitchStatus({
+          state: 'error',
+          channel: targetChannel,
+          error: 'Timed out connecting to Twitch chat. Check network access and try again.',
+        });
+      }
+    }, 10000);
+
+    ws.onopen = () => {
+      const anonId = Math.floor(10000 + Math.random() * 89999);
+      ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands\r\n');
+      ws.send('PASS SCHMOOPIIE\r\n');
+      ws.send(`NICK justinfan${anonId}\r\n`);
+      ws.send(`JOIN #${targetChannel}\r\n`);
+    };
+
+    ws.onmessage = (evt) => {
+      lineBuffer += String(evt.data);
+      const lines = lineBuffer.split('\r\n');
+      lineBuffer = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        if (!rawLine) continue;
+        const parsed = parseTwitchIrcLine(rawLine);
+
+        if (parsed.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(`PONG :${parsed.target}\r\n`);
+          }
+        } else if (parsed.type === 'joined' && parsed.channel === targetChannel) {
+          if (connectionTimeout !== null) {
+            window.clearTimeout(connectionTimeout);
+            connectionTimeout = null;
+          }
+          setTwitchStatus({ state: 'connected', channel: targetChannel });
+        } else if (parsed.type === 'notice') {
+          if (
+            parsed.msgId === 'msg_channel_suspended' ||
+            parsed.text.toLowerCase().includes('error')
+          ) {
+            if (connectionTimeout !== null) {
+              window.clearTimeout(connectionTimeout);
+              connectionTimeout = null;
+            }
+            setTwitchStatus({
+              state: 'error',
+              channel: targetChannel,
+              error: parsed.text || `Unable to join #${targetChannel}.`,
+            });
+          }
+        } else if (parsed.type === 'privmsg') {
+          pushMessage(
+            parsed.displayName,
+            parsed.text,
+            parsed.role,
+            parsed.isHighlighted ? 'priority' : 'standard'
+          );
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      if (connectionTimeout !== null) {
+        window.clearTimeout(connectionTimeout);
+        connectionTimeout = null;
+      }
+      if (twitchSocket !== ws) return;
+      setTwitchStatus({
+        state: 'error',
+        channel: targetChannel,
+        error: 'Could not connect to Twitch chat.',
+      });
+    };
+
+    ws.onclose = () => {
+      if (connectionTimeout !== null) {
+        window.clearTimeout(connectionTimeout);
+        connectionTimeout = null;
+      }
+      if (twitchSocket !== ws) return;
+      twitchSocket = null;
+      if (state.twitchChannel === targetChannel && twitchStatus.state === 'connected') {
+        setTwitchStatus({ state: 'connecting', channel: targetChannel });
+        reconnectTimer = window.setTimeout(() => {
+          if (state.twitchChannel === targetChannel) {
+            connectTwitch(targetChannel);
+          }
+        }, 3000);
+      } else if (twitchStatus.state === 'connecting') {
+        setTwitchStatus({
+          state: 'error',
+          channel: targetChannel,
+          error: 'Connection to Twitch chat closed unexpectedly.',
+        });
+      }
+    };
+
+    return { ok: true };
+  };
+
+  const deleteMessage = (messageId: string) => {
+    state.messages = state.messages.filter((m) => m.id !== messageId);
+    saveStandaloneState(state);
+    emitLocalAndPeers({ type: 'chat:deleted', messageId });
+  };
+
+  const clearMessages = () => {
+    state.messages = [];
+    saveStandaloneState(state);
+    emitLocalAndPeers({ type: 'chat:cleared' });
+  };
+
+  const markAsRead = (messageId?: string) => {
+    state.messages = markMessagesRead(state.messages, messageId);
+    saveStandaloneState(state);
+    emitLocalAndPeers({ type: 'chat:read', messageId });
+  };
+
+  const triggerTestAlert = (tier: AlertTier = 'priority') => {
+    const now = Date.now();
+    const soundId =
+      state.settings.soundEnabled && state.settings.masterVolume > 0
+        ? resolveSoundSelection(state.settings, tier)
+        : null;
+
+    const alert: OverlayAlertItem = {
+      id: `test-${makeId()}`,
+      messageId: `test-${now}`,
+      author: 'Twitch Test Alert',
+      text: 'Sample Twitch chat alert — custom sound and screen popup active.',
+      role: 'subscriber',
+      tier,
+      soundId,
+      createdAt: now,
+      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      isTest: true,
+    };
+
+    emitLocalAndPeers({ type: 'alert:triggered', alert });
+  };
+
+  const replayMessageAlert = (messageId: string) => {
+    const found = state.messages.find((m) => m.id === messageId);
+    if (!found) return;
+    const now = Date.now();
+    const soundId =
+      state.settings.soundEnabled && state.settings.masterVolume > 0
+        ? resolveSoundSelection(state.settings, found.tier)
+        : null;
+
+    const alert: OverlayAlertItem = {
+      id: `replay-${found.id}-${now}`,
+      messageId: found.id,
+      author: found.author,
+      text: found.text,
+      role: found.role,
+      tier: found.tier,
+      soundId,
+      createdAt: now,
+      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+    };
+
+    emitLocalAndPeers({ type: 'alert:triggered', alert });
+  };
+
+  const updateSettings = (patch: AlertSettingsPatch) => {
+    const sanitizedPatch: AlertSettingsPatch = { ...patch };
+    if (patch.customSounds !== undefined) {
+      sanitizedPatch.customSounds = sanitizeCustomSounds(patch.customSounds);
+    }
+    state.settings = mergeAlertSettings(state.settings, sanitizedPatch);
+    saveStandaloneState(state);
+    emitLocalAndPeers({ type: 'settings:updated', settings: state.settings });
+  };
+
+  if (channel) {
+    channel.onmessage = (evt: MessageEvent<StandaloneSyncEnvelope>) => {
+      const msg = evt.data;
+      if (!msg || msg.senderId === instanceId) return;
+
+      if (msg.kind === 'ping-presence') {
+        knownPeers.add(msg.senderId);
+        onServerEvent({ type: 'presence:count', connectedCount: knownPeers.size });
+        channel.postMessage({
+          kind: 'pong-presence',
+          senderId: instanceId,
+          twitchStatus,
+        } satisfies StandaloneSyncEnvelope);
+      } else if (msg.kind === 'pong-presence') {
+        knownPeers.add(msg.senderId);
+        onServerEvent({ type: 'presence:count', connectedCount: knownPeers.size });
+        if (viewRole === 'overlay' && msg.twitchStatus.channel) {
+          onServerEvent({ type: 'twitch:status', status: msg.twitchStatus });
+        }
+      } else if (msg.kind === 'server-event') {
+        state = loadStandaloneState();
+        if (msg.event.type === 'twitch:status') {
+          twitchStatus = msg.event.status;
+        }
+        onServerEvent(msg.event);
+      } else if (msg.kind === 'client-command' && viewRole === 'console') {
+        if (msg.event.type === 'twitch:connect') {
+          connectTwitch(msg.event.channel);
+        } else if (msg.event.type === 'twitch:disconnect') {
+          disconnectTwitch(true);
+        }
+      }
+    };
+
+    channel.postMessage({
+      kind: 'ping-presence',
+      senderId: instanceId,
+    } satisfies StandaloneSyncEnvelope);
+  }
+
+  // Only the primary console window opens the Twitch IRC connection
+  if (viewRole === 'console' && state.twitchChannel) {
+    connectTwitch(state.twitchChannel);
+  }
+
+  return {
+    getSnapshot: () => ({
+      messages: state.messages,
+      settings: state.settings,
+      twitchStatus,
+      connectedCount: knownPeers.size,
+    }),
+    connectTwitch: (ch) => connectTwitch(ch),
+    disconnectTwitch: () => disconnectTwitch(true),
+    deleteMessage,
+    clearMessages,
+    markAsRead,
+    triggerTestAlert,
+    replayMessageAlert,
+    updateSettings,
+    destroy: () => {
+      if (viewRole === 'console') {
+        disconnectTwitch(false);
+      }
+      channel?.close();
+    },
+  };
+}

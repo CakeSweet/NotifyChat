@@ -1,0 +1,530 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  DEFAULT_SETTINGS,
+  countUnreadMessages,
+  enqueueOverlayAlert,
+  markMessagesRead,
+  mergeAlertSettings,
+  pruneExpiredAlerts,
+  type AlertSettings,
+  type AlertSettingsPatch,
+  type AlertTier,
+  type AppView,
+  type ChatMessage,
+  type OverlayAlertItem,
+  type WsClientEvent,
+  type WsServerEvent,
+} from '../shared/chatLogic';
+import type { TwitchStatus } from '../shared/twitchIrc';
+import {
+  isAudioContextRunning,
+  playAlertSound,
+  unlockAudioContext,
+} from '../utils/soundEngine';
+import {
+  createStandaloneController,
+  type StandaloneController,
+} from '../utils/standaloneEngine';
+import { isTauriRuntime } from '../utils/tauriBridge';
+
+export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting';
+export type RuntimeTransport = 'server' | 'standalone';
+
+export interface CueChatClientState {
+  messages: ChatMessage[];
+  unreadCount: number;
+  settings: AlertSettings;
+  activeAlerts: OverlayAlertItem[];
+  connectedCount: number;
+  connectionStatus: ConnectionStatus;
+  twitchStatus: TwitchStatus;
+  loading: boolean;
+  audioUnlocked: boolean;
+  lastAlertNotice: string | null;
+  isTauriDesktop: boolean;
+  runtimeTransport: RuntimeTransport;
+  enableAudio: () => Promise<boolean>;
+  previewSound: (soundId: string) => Promise<void>;
+  connectTwitch: (channel: string) => Promise<{ ok: boolean; error?: string }>;
+  disconnectTwitch: () => Promise<void>;
+  deleteMessage: (messageId: string) => Promise<void>;
+  clearMessages: () => Promise<void>;
+  markAsRead: (messageId?: string) => Promise<void>;
+  triggerTestAlert: (tier?: AlertTier) => Promise<void>;
+  replayMessageAlert: (messageId: string) => Promise<void>;
+  updateSettings: (patch: AlertSettingsPatch) => Promise<void>;
+}
+
+export function useCueChatClient(options?: {
+  playAudio?: boolean;
+  view?: AppView;
+}): CueChatClientState {
+  const playAudioEnabled = options?.playAudio ?? true;
+  const viewRole: AppView = options?.view ?? 'console';
+  const isTauriDesktop = isTauriRuntime();
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [settings, setSettings] = useState<AlertSettings>(DEFAULT_SETTINGS);
+  const [activeAlerts, setActiveAlerts] = useState<OverlayAlertItem[]>([]);
+  const [connectedCount, setConnectedCount] = useState<number>(1);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [twitchStatus, setTwitchStatus] = useState<TwitchStatus>({
+    state: 'disconnected',
+    channel: '',
+  });
+  const [loading, setLoading] = useState<boolean>(true);
+  const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
+  const [lastAlertNotice, setLastAlertNotice] = useState<string | null>(null);
+  const [runtimeTransport, setRuntimeTransport] = useState<RuntimeTransport>(
+    isTauriDesktop ? 'standalone' : 'server'
+  );
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const standaloneRef = useRef<StandaloneController | null>(null);
+  const settingsRef = useRef<AlertSettings>(settings);
+  const playAudioRef = useRef<boolean>(playAudioEnabled);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    playAudioRef.current = playAudioEnabled;
+  }, [playAudioEnabled]);
+
+  const enableAudio = useCallback(async (): Promise<boolean> => {
+    const unlocked = await unlockAudioContext();
+    setAudioUnlocked(unlocked);
+    return unlocked;
+  }, []);
+
+  useEffect(() => {
+    if (!playAudioEnabled) return;
+    const handleGesture = () => {
+      if (!isAudioContextRunning()) {
+        void unlockAudioContext().then((ok) => {
+          if (ok) setAudioUnlocked(true);
+        });
+      }
+    };
+    window.addEventListener('pointerdown', handleGesture, { passive: true });
+    window.addEventListener('keydown', handleGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleGesture);
+      window.removeEventListener('keydown', handleGesture);
+    };
+  }, [playAudioEnabled]);
+
+  const handleIncomingAlert = useCallback((alert: OverlayAlertItem | null) => {
+    if (!alert) return;
+    const currentSettings = settingsRef.current;
+    setActiveAlerts((prev) =>
+      enqueueOverlayAlert(prev, alert, currentSettings.overlay.maxVisible)
+    );
+
+    if (
+      playAudioRef.current &&
+      currentSettings.desktopNotifications &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(`Twitch chat: ${alert.author}`, {
+          body: alert.text,
+          tag: alert.id,
+        });
+      } catch {
+        // Ignore notification errors in restricted contexts
+      }
+    }
+
+    if (playAudioRef.current && alert.soundId && currentSettings.soundEnabled) {
+      void playAlertSound(
+        alert.soundId,
+        currentSettings.masterVolume,
+        currentSettings.customSounds
+      ).then((res) => {
+        if (res.played) {
+          setAudioUnlocked(true);
+          setLastAlertNotice(`Alert played for ${alert.author}`);
+        } else if (res.reason === 'blocked') {
+          setLastAlertNotice('Visual alert shown (click Enable Audio for sound)');
+        }
+      });
+    } else {
+      setLastAlertNotice(`Alert shown for ${alert.author}`);
+    }
+  }, []);
+
+  const applyServerEvent = useCallback(
+    (payload: WsServerEvent) => {
+      switch (payload.type) {
+        case 'init':
+          setMessages(payload.messages);
+          setSettings(mergeAlertSettings(DEFAULT_SETTINGS, payload.settings));
+          setConnectedCount(payload.connectedCount);
+          setTwitchStatus(payload.twitchStatus);
+          setLoading(false);
+          break;
+        case 'chat:message':
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === payload.message.id)) {
+              return prev;
+            }
+            return [...prev, payload.message].slice(-200);
+          });
+          handleIncomingAlert(payload.alert);
+          break;
+        case 'chat:deleted':
+          setMessages((prev) => prev.filter((m) => m.id !== payload.messageId));
+          break;
+        case 'chat:cleared':
+          setMessages([]);
+          setActiveAlerts([]);
+          break;
+        case 'chat:read':
+          setMessages((prev) => markMessagesRead(prev, payload.messageId));
+          break;
+        case 'alert:triggered':
+          handleIncomingAlert(payload.alert);
+          break;
+        case 'settings:updated':
+          setSettings(mergeAlertSettings(DEFAULT_SETTINGS, payload.settings));
+          break;
+        case 'presence:count':
+          setConnectedCount(payload.connectedCount);
+          break;
+        case 'twitch:status':
+          setTwitchStatus(payload.status);
+          break;
+      }
+    },
+    [handleIncomingAlert]
+  );
+
+  useEffect(() => {
+    if (activeAlerts.length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setActiveAlerts((prev) => {
+        const next = pruneExpiredAlerts(prev, now);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [activeAlerts.length]);
+
+  useEffect(() => {
+    let closed = false;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    const startStandalone = () => {
+      if (closed || standaloneRef.current) return;
+      setRuntimeTransport('standalone');
+      const controller = createStandaloneController(viewRole, applyServerEvent);
+      standaloneRef.current = controller;
+      const snap = controller.getSnapshot();
+      setMessages(snap.messages);
+      setSettings(mergeAlertSettings(DEFAULT_SETTINGS, snap.settings));
+      setTwitchStatus(snap.twitchStatus);
+      setConnectedCount(snap.connectedCount);
+      setConnectionStatus('live');
+      setLoading(false);
+    };
+
+    if (isTauriDesktop) {
+      startStandalone();
+      return () => {
+        closed = true;
+        standaloneRef.current?.destroy();
+        standaloneRef.current = null;
+      };
+    }
+
+    const startServerMode = () => {
+      if (closed) return;
+      const connect = () => {
+        if (closed) return;
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws`;
+        const socket = new WebSocket(wsUrl);
+        wsRef.current = socket;
+
+        socket.onopen = () => {
+          attempt = 0;
+          setConnectionStatus('live');
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(String(event.data)) as WsServerEvent;
+            applyServerEvent(payload);
+          } catch {
+            // Ignore malformed frames
+          }
+        };
+
+        socket.onclose = () => {
+          wsRef.current = null;
+          if (closed) return;
+          setConnectionStatus('reconnecting');
+          const delay = Math.min(5000, 600 * Math.pow(1.5, attempt));
+          attempt += 1;
+          reconnectTimer = window.setTimeout(connect, delay);
+        };
+
+        socket.onerror = () => {
+          socket.close();
+        };
+      };
+
+      connect();
+    };
+
+    void fetch('/api/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (closed) return;
+        if (!data) {
+          startStandalone();
+          return;
+        }
+        setRuntimeTransport('server');
+        if (Array.isArray(data.messages)) setMessages(data.messages);
+        if (data.settings) setSettings(mergeAlertSettings(DEFAULT_SETTINGS, data.settings));
+        if (data.twitchStatus) setTwitchStatus(data.twitchStatus);
+        if (
+          typeof data.connectedCount === 'number' &&
+          data.connectedCount > 0 &&
+          wsRef.current?.readyState !== WebSocket.OPEN
+        ) {
+          setConnectedCount(data.connectedCount);
+        }
+        setLoading(false);
+        startServerMode();
+      })
+      .catch(() => {
+        if (!closed) {
+          startStandalone();
+        }
+      });
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      wsRef.current?.close();
+      standaloneRef.current?.destroy();
+      standaloneRef.current = null;
+    };
+  }, [applyServerEvent, isTauriDesktop, viewRole]);
+
+  const sendWsOrRest = useCallback(async (wsEvent: WsClientEvent): Promise<boolean> => {
+    const socket = wsRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(wsEvent));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const previewSound = useCallback(async (soundId: string): Promise<void> => {
+    await unlockAudioContext();
+    const res = await playAlertSound(
+      soundId,
+      Math.max(0.15, settingsRef.current.masterVolume),
+      settingsRef.current.customSounds
+    );
+    if (res.played) {
+      setAudioUnlocked(true);
+    }
+  }, []);
+
+  const connectTwitch = useCallback(
+    async (channel: string): Promise<{ ok: boolean; error?: string }> => {
+      if (standaloneRef.current) {
+        return standaloneRef.current.connectTwitch(channel);
+      }
+      const response = await fetch('/api/twitch/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel }),
+      });
+      const data = (await response.json()) as { error?: string; status?: TwitchStatus };
+      if (!response.ok) {
+        return { ok: false, error: data.error ?? 'Failed to connect to Twitch channel.' };
+      }
+      if (data.status) {
+        setTwitchStatus(data.status);
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  const disconnectTwitch = useCallback(async (): Promise<void> => {
+    if (standaloneRef.current) {
+      standaloneRef.current.disconnectTwitch();
+      return;
+    }
+    const sent = await sendWsOrRest({ type: 'twitch:disconnect' });
+    if (!sent) {
+      await fetch('/api/twitch/disconnect', { method: 'POST' });
+    }
+  }, [sendWsOrRest]);
+
+  const deleteMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      if (standaloneRef.current) {
+        standaloneRef.current.deleteMessage(messageId);
+        return;
+      }
+      const sent = await sendWsOrRest({ type: 'chat:delete', messageId });
+      if (!sent) {
+        await fetch(`/api/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' });
+      }
+    },
+    [sendWsOrRest]
+  );
+
+  const clearMessages = useCallback(async (): Promise<void> => {
+    if (standaloneRef.current) {
+      standaloneRef.current.clearMessages();
+      return;
+    }
+    const sent = await sendWsOrRest({ type: 'chat:clear' });
+    if (!sent) {
+      await fetch('/api/messages/clear', { method: 'POST' });
+    }
+  }, [sendWsOrRest]);
+
+  const triggerTestAlert = useCallback(
+    async (tier: AlertTier = 'priority'): Promise<void> => {
+      await unlockAudioContext();
+      setAudioUnlocked(isAudioContextRunning());
+      if (standaloneRef.current) {
+        standaloneRef.current.triggerTestAlert(tier);
+        return;
+      }
+      const sent = await sendWsOrRest({ type: 'alert:test', tier });
+      if (!sent) {
+        await fetch('/api/alerts/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tier }),
+        });
+      }
+    },
+    [sendWsOrRest]
+  );
+
+  const replayMessageAlert = useCallback(
+    async (messageId: string): Promise<void> => {
+      await unlockAudioContext();
+      setAudioUnlocked(isAudioContextRunning());
+      if (standaloneRef.current) {
+        standaloneRef.current.replayMessageAlert(messageId);
+        return;
+      }
+      const sent = await sendWsOrRest({ type: 'alert:replay', messageId });
+      if (!sent) {
+        await fetch('/api/alerts/replay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageId }),
+        });
+      }
+    },
+    [sendWsOrRest]
+  );
+
+  const updateSettings = useCallback(
+    async (patch: AlertSettingsPatch): Promise<void> => {
+      setSettings((prev) => mergeAlertSettings(prev, patch));
+      if (standaloneRef.current) {
+        standaloneRef.current.updateSettings(patch);
+        return;
+      }
+      const sent = await sendWsOrRest({ type: 'settings:update', settings: patch });
+      if (!sent) {
+        await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+      }
+    },
+    [sendWsOrRest]
+  );
+
+  const markAsRead = useCallback(
+    async (messageId?: string): Promise<void> => {
+      setMessages((prev) => markMessagesRead(prev, messageId));
+      if (standaloneRef.current) {
+        standaloneRef.current.markAsRead(messageId);
+        return;
+      }
+      const sent = await sendWsOrRest({ type: 'chat:mark-read', messageId });
+      if (!sent) {
+        await fetch('/api/messages/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageId }),
+        });
+      }
+    },
+    [sendWsOrRest]
+  );
+
+  const unreadCount = countUnreadMessages(messages);
+
+  useEffect(() => {
+    const defaultTitle = 'NotifyChat — Streamer Chat Alert Monitor & Sound Cues';
+    if (!playAudioEnabled || !settings.flashTabTitle || unreadCount === 0) {
+      document.title = defaultTitle;
+      return;
+    }
+
+    let toggle = false;
+    document.title = `(${unreadCount}) New Twitch Chat! — NotifyChat`;
+    const timer = window.setInterval(() => {
+      toggle = !toggle;
+      document.title = toggle
+        ? `(${unreadCount}) New Twitch Chat! — NotifyChat`
+        : defaultTitle;
+    }, 1200);
+
+    return () => {
+      window.clearInterval(timer);
+      document.title = defaultTitle;
+    };
+  }, [playAudioEnabled, settings.flashTabTitle, unreadCount]);
+
+  return {
+    messages,
+    unreadCount,
+    settings,
+    activeAlerts,
+    connectedCount,
+    connectionStatus,
+    twitchStatus,
+    loading,
+    audioUnlocked,
+    lastAlertNotice,
+    isTauriDesktop,
+    runtimeTransport,
+    enableAudio,
+    previewSound,
+    connectTwitch,
+    disconnectTwitch,
+    deleteMessage,
+    clearMessages,
+    markAsRead,
+    triggerTestAlert,
+    replayMessageAlert,
+    updateSettings,
+  };
+}

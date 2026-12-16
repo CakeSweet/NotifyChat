@@ -1,0 +1,421 @@
+export type ChatRole = 'viewer' | 'subscriber' | 'moderator' | 'streamer';
+export type AlertTier = 'standard' | 'priority';
+export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export type OverlayTheme = 'studio-dark' | 'frosted-glass' | 'high-contrast';
+export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue';
+export type AppView = 'console' | 'overlay';
+
+export type SoundPresetId =
+  | 'studio-chime'
+  | 'broadcast-ping'
+  | 'warm-marimba'
+  | 'arcade-coin'
+  | 'crystal-bell'
+  | 'subtle-knock';
+
+export interface SoundPresetMeta {
+  id: SoundPresetId;
+  name: string;
+  description: string;
+  durationLabel: string;
+}
+
+export interface CustomSound {
+  id: string;
+  name: string;
+  dataUrl: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface OverlayConfig {
+  position: OverlayPosition;
+  theme: OverlayTheme;
+  durationSeconds: number;
+  maxVisible: number;
+  showTimestamp: boolean;
+  showRoleLabel: boolean;
+  showOnConsoleScreen: boolean;
+}
+
+export interface AlertSettings {
+  appTheme: AppTheme;
+  soundEnabled: boolean;
+  masterVolume: number;
+  selectedSoundId: string;
+  prioritySoundId: string;
+  cooldownSeconds: number;
+  onlyPriorityAlerts: boolean;
+  keywordFilter: string;
+  desktopNotifications: boolean;
+  flashTabTitle: boolean;
+  customSounds: CustomSound[];
+  overlay: OverlayConfig;
+}
+
+export interface ChatMessage {
+  id: string;
+  author: string;
+  text: string;
+  role: ChatRole;
+  tier: AlertTier;
+  timestamp: number;
+  soundIdUsed: string | null;
+  read: boolean;
+}
+
+export interface OverlayAlertItem {
+  id: string;
+  messageId: string;
+  author: string;
+  text: string;
+  role: ChatRole;
+  tier: AlertTier;
+  soundId: string | null;
+  createdAt: number;
+  expiresAt: number;
+  isTest?: boolean;
+}
+
+export type WsServerEvent =
+  | {
+      type: 'init';
+      messages: ChatMessage[];
+      settings: AlertSettings;
+      connectedCount: number;
+      twitchStatus: import('./twitchIrc.ts').TwitchStatus;
+    }
+  | {
+      type: 'chat:message';
+      message: ChatMessage;
+      alert: OverlayAlertItem | null;
+    }
+  | {
+      type: 'chat:deleted';
+      messageId: string;
+    }
+  | {
+      type: 'chat:cleared';
+    }
+  | {
+      type: 'chat:read';
+      messageId?: string;
+    }
+  | {
+      type: 'alert:triggered';
+      alert: OverlayAlertItem;
+    }
+  | {
+      type: 'settings:updated';
+      settings: AlertSettings;
+    }
+  | {
+      type: 'presence:count';
+      connectedCount: number;
+    }
+  | {
+      type: 'twitch:status';
+      status: import('./twitchIrc.ts').TwitchStatus;
+    };
+
+export type AlertSettingsPatch = Omit<Partial<AlertSettings>, 'overlay'> & {
+  overlay?: Partial<OverlayConfig>;
+};
+
+export type WsClientEvent =
+  | {
+      type: 'chat:delete';
+      messageId: string;
+    }
+  | {
+      type: 'chat:clear';
+    }
+  | {
+      type: 'chat:mark-read';
+      messageId?: string;
+    }
+  | {
+      type: 'alert:test';
+      author?: string;
+      text?: string;
+      tier?: AlertTier;
+    }
+  | {
+      type: 'alert:replay';
+      messageId: string;
+    }
+  | {
+      type: 'settings:update';
+      settings: AlertSettingsPatch;
+    }
+  | {
+      type: 'twitch:connect';
+      channel: string;
+    }
+  | {
+      type: 'twitch:disconnect';
+    };
+
+export const SOUND_PRESETS: SoundPresetMeta[] = [
+  {
+    id: 'studio-chime',
+    name: 'Studio Chime',
+    description: 'Clean dual-tone harmonic chime for incoming viewer messages',
+    durationLabel: '0.45s',
+  },
+  {
+    id: 'broadcast-ping',
+    name: 'Broadcast Ping',
+    description: 'Crisp on-air cue tone that cuts through game audio',
+    durationLabel: '0.32s',
+  },
+  {
+    id: 'warm-marimba',
+    name: 'Warm Marimba',
+    description: 'Soft wooden mallet interval with gentle decay',
+    durationLabel: '0.40s',
+  },
+  {
+    id: 'crystal-bell',
+    name: 'Crystal Bell',
+    description: 'Bright high-register bell ideal for priority alerts',
+    durationLabel: '0.65s',
+  },
+  {
+    id: 'arcade-coin',
+    name: 'Arcade Coin',
+    description: 'Upbeat retro two-note pickup sound',
+    durationLabel: '0.30s',
+  },
+  {
+    id: 'subtle-knock',
+    name: 'Subtle Knock',
+    description: 'Low-profile desk tap for focus or talk streams',
+    durationLabel: '0.18s',
+  },
+];
+
+export const APP_THEMES: Array<{
+  id: AppTheme;
+  label: string;
+  bgHex: string;
+  swatchHex: string;
+}> = [
+  { id: 'dark-green', label: 'Dark Green', bgHex: '#060F0B', swatchHex: '#34D399' },
+  { id: 'dark-purple', label: 'Dark Purple', bgHex: '#0A0714', swatchHex: '#A78BFA' },
+  { id: 'dark-blue', label: 'Dark Blue', bgHex: '#070B14', swatchHex: '#38BDF8' },
+];
+
+export const DEFAULT_SETTINGS: AlertSettings = {
+  appTheme: 'dark-blue',
+  soundEnabled: true,
+  masterVolume: 0.75,
+  selectedSoundId: 'studio-chime',
+  prioritySoundId: 'crystal-bell',
+  cooldownSeconds: 1,
+  onlyPriorityAlerts: false,
+  keywordFilter: '',
+  desktopNotifications: false,
+  flashTabTitle: true,
+  customSounds: [],
+  overlay: {
+    position: 'bottom-left',
+    theme: 'studio-dark',
+    durationSeconds: 6,
+    maxVisible: 3,
+    showTimestamp: true,
+    showRoleLabel: true,
+    showOnConsoleScreen: true,
+  },
+};
+
+export const INITIAL_SEED_MESSAGES: ChatMessage[] = [];
+
+export type ValidationResult =
+  | { valid: true; author: string; text: string }
+  | { valid: false; error: string };
+
+export function validateChatMessageInput(authorRaw: string, textRaw: string): ValidationResult {
+  const author = typeof authorRaw === 'string' ? authorRaw.trim() : '';
+  const text = typeof textRaw === 'string' ? textRaw.trim() : '';
+
+  if (!author) {
+    return { valid: false, error: 'Display name is required.' };
+  }
+  if (author.length > 32) {
+    return { valid: false, error: 'Display name must be 32 characters or fewer.' };
+  }
+  if (!text) {
+    return { valid: false, error: 'Message cannot be empty.' };
+  }
+  if (text.length > 300) {
+    return { valid: false, error: 'Message must be 300 characters or fewer.' };
+  }
+
+  return { valid: true, author, text };
+}
+
+export function resolveSoundSelection(settings: AlertSettings, tier: AlertTier): string {
+  const candidate = tier === 'priority' ? settings.prioritySoundId : settings.selectedSoundId;
+  const isPreset = SOUND_PRESETS.some((preset) => preset.id === candidate);
+  if (isPreset) {
+    return candidate;
+  }
+  const isCustom = settings.customSounds.some((sound) => sound.id === candidate);
+  if (isCustom) {
+    return candidate;
+  }
+  return 'studio-chime';
+}
+
+export function shouldTriggerAlert(
+  message: Pick<ChatMessage, 'text' | 'tier' | 'role'>,
+  settings: AlertSettings,
+  lastAlertAt: number,
+  now: number
+): { trigger: boolean; soundId: string | null; reason: string } {
+  const soundId = resolveSoundSelection(settings, message.tier);
+
+  if (settings.onlyPriorityAlerts && message.tier !== 'priority') {
+    return { trigger: false, soundId: null, reason: 'priority-only' };
+  }
+
+  const trimmedKeyword = settings.keywordFilter.trim().toLowerCase();
+  if (trimmedKeyword.length > 0) {
+    const keywords = trimmedKeyword
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const haystack = message.text.toLowerCase();
+    const matched = keywords.some((kw) => haystack.includes(kw));
+    if (!matched) {
+      return { trigger: false, soundId: null, reason: 'keyword-mismatch' };
+    }
+  }
+
+  const cooldownMs = Math.max(0, settings.cooldownSeconds) * 1000;
+  if (lastAlertAt > 0 && now - lastAlertAt < cooldownMs) {
+    return { trigger: false, soundId: null, reason: 'cooldown' };
+  }
+
+  if (!settings.soundEnabled || settings.masterVolume <= 0) {
+    return { trigger: true, soundId: null, reason: 'visual-only-muted' };
+  }
+
+  return { trigger: true, soundId, reason: 'ok' };
+}
+
+export function enqueueOverlayAlert(
+  queue: OverlayAlertItem[],
+  item: OverlayAlertItem,
+  maxVisible: number
+): OverlayAlertItem[] {
+  const limit = Math.max(1, Math.min(8, Math.round(maxVisible)));
+  const withoutDuplicate = queue.filter((existing) => existing.id !== item.id);
+  const next = [...withoutDuplicate, item];
+  if (next.length <= limit) {
+    return next;
+  }
+  return next.slice(next.length - limit);
+}
+
+export function pruneExpiredAlerts(queue: OverlayAlertItem[], now: number): OverlayAlertItem[] {
+  return queue.filter((item) => item.expiresAt > now);
+}
+
+export function filterMessages(
+  messages: ChatMessage[],
+  query: string,
+  roleFilter: ChatRole | 'all'
+): ChatMessage[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return messages.filter((msg) => {
+    if (roleFilter !== 'all' && msg.role !== roleFilter) {
+      return false;
+    }
+    if (!normalizedQuery) {
+      return true;
+    }
+    return (
+      msg.author.toLowerCase().includes(normalizedQuery) ||
+      msg.text.toLowerCase().includes(normalizedQuery)
+    );
+  });
+}
+
+export function mergeAlertSettings(
+  current: AlertSettings,
+  patch: AlertSettingsPatch
+): AlertSettings {
+  const nextVolume =
+    typeof patch.masterVolume === 'number'
+      ? Math.max(0, Math.min(1, patch.masterVolume))
+      : current.masterVolume;
+
+  const nextCooldown =
+    typeof patch.cooldownSeconds === 'number'
+      ? Math.max(0, Math.min(30, Math.round(patch.cooldownSeconds)))
+      : current.cooldownSeconds;
+
+  const nextOverlay: OverlayConfig = {
+    ...current.overlay,
+    ...(patch.overlay ?? {}),
+  };
+
+  nextOverlay.durationSeconds = Math.max(
+    2,
+    Math.min(20, Math.round(nextOverlay.durationSeconds))
+  );
+  nextOverlay.maxVisible = Math.max(1, Math.min(6, Math.round(nextOverlay.maxVisible)));
+
+  const nextAppTheme: AppTheme =
+    patch.appTheme === 'dark-green' ||
+    patch.appTheme === 'dark-purple' ||
+    patch.appTheme === 'dark-blue'
+      ? patch.appTheme
+      : current.appTheme;
+
+  return {
+    ...current,
+    ...patch,
+    appTheme: nextAppTheme,
+    masterVolume: nextVolume,
+    cooldownSeconds: nextCooldown,
+    customSounds: Array.isArray(patch.customSounds) ? patch.customSounds : current.customSounds,
+    overlay: nextOverlay,
+  };
+}
+
+export function formatTimeLabel(timestamp: number): string {
+  const date = new Date(timestamp);
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+  return `${hours}:${minutes}:${seconds}`;
+}
+
+export function countUnreadMessages(messages: ChatMessage[]): number {
+  return messages.reduce((count, msg) => (msg.read ? count : count + 1), 0);
+}
+
+export function markMessagesRead(messages: ChatMessage[], messageId?: string): ChatMessage[] {
+  return messages.map((msg) => {
+    if (!messageId || msg.id === messageId) {
+      return msg.read ? msg : { ...msg, read: true };
+    }
+    return msg;
+  });
+}
+
+export function getRoleDisplayLabel(role: ChatRole): string {
+  switch (role) {
+    case 'moderator':
+      return 'Moderator';
+    case 'subscriber':
+      return 'Subscriber';
+    case 'streamer':
+      return 'Streamer';
+    default:
+      return 'Viewer';
+  }
+}

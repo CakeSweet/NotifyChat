@@ -1,0 +1,605 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  DEFAULT_SETTINGS,
+  INITIAL_SEED_MESSAGES,
+  markMessagesRead,
+  mergeAlertSettings,
+  resolveSoundSelection,
+  shouldTriggerAlert,
+  validateChatMessageInput,
+  type AlertSettings,
+  type AlertSettingsPatch,
+  type AlertTier,
+  type ChatMessage,
+  type ChatRole,
+  type CustomSound,
+  type OverlayAlertItem,
+  type WsClientEvent,
+  type WsServerEvent,
+} from './src/shared/chatLogic.ts';
+import {
+  normalizeTwitchChannel,
+  parseTwitchIrcLine,
+  type TwitchStatus,
+} from './src/shared/twitchIrc.ts';
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const STATE_FILE = path.join(DATA_DIR, 'notifychat-state.json');
+const TWITCH_IRC_WS_URL = 'wss://irc-ws.chat.twitch.tv:443';
+
+interface PersistedState {
+  messages: ChatMessage[];
+  settings: AlertSettings;
+  twitchChannel: string;
+}
+
+function sanitizeCustomSounds(sounds: unknown): CustomSound[] {
+  if (!Array.isArray(sounds)) {
+    return [];
+  }
+  const valid: CustomSound[] = [];
+  for (const item of sounds.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    const name = typeof record.name === 'string' ? record.name.trim().slice(0, 48) : '';
+    const dataUrl = typeof record.dataUrl === 'string' ? record.dataUrl : '';
+    const sizeBytes = typeof record.sizeBytes === 'number' ? record.sizeBytes : dataUrl.length;
+    const createdAt = typeof record.createdAt === 'number' ? record.createdAt : Date.now();
+    if (!id || !name || !dataUrl.startsWith('data:audio/') || dataUrl.length > 2_500_000) {
+      continue;
+    }
+    valid.push({ id, name, dataUrl, sizeBytes, createdAt });
+  }
+  return valid;
+}
+
+function loadState(): PersistedState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const raw = fs.readFileSync(STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedState>;
+      const messages = Array.isArray(parsed.messages)
+        ? parsed.messages.slice(-200).map((m) => ({
+            ...m,
+            read: typeof m.read === 'boolean' ? m.read : true,
+          }))
+        : INITIAL_SEED_MESSAGES;
+      const settings = parsed.settings
+        ? mergeAlertSettings(DEFAULT_SETTINGS, {
+            ...parsed.settings,
+            customSounds: sanitizeCustomSounds(parsed.settings.customSounds),
+          })
+        : DEFAULT_SETTINGS;
+      const twitchChannel = typeof parsed.twitchChannel === 'string' ? parsed.twitchChannel : '';
+      return { messages, settings, twitchChannel };
+    }
+  } catch (err) {
+    console.warn('Failed to load persisted state, starting fresh:', err);
+  }
+  return {
+    messages: [...INITIAL_SEED_MESSAGES],
+    settings: { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } },
+    twitchChannel: '',
+  };
+}
+
+let state: PersistedState = loadState();
+let lastAlertAt = 0;
+
+function persistState(): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state), 'utf8');
+  } catch (err) {
+    console.warn('Failed to persist state:', err);
+  }
+}
+
+function normalizeRole(role: unknown): ChatRole {
+  if (role === 'moderator' || role === 'subscriber' || role === 'streamer' || role === 'viewer') {
+    return role;
+  }
+  return 'viewer';
+}
+
+function normalizeTier(tier: unknown): AlertTier {
+  return tier === 'priority' ? 'priority' : 'standard';
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 4 * 1024 * 1024,
+  });
+
+  let twitchSocket: WebSocket | null = null;
+  let twitchReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let twitchStatus: TwitchStatus = {
+    state: 'disconnected',
+    channel: state.twitchChannel,
+  };
+
+  const broadcast = (event: WsServerEvent): void => {
+    const payload = JSON.stringify(event);
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  };
+
+  const setTwitchStatus = (next: TwitchStatus): void => {
+    twitchStatus = next;
+    broadcast({ type: 'twitch:status', status: twitchStatus });
+  };
+
+  const broadcastPresence = (): void => {
+    broadcast({
+      type: 'presence:count',
+      connectedCount: wss.clients.size,
+    });
+  };
+
+  const createAndBroadcastMessage = (
+    authorRaw: string,
+    textRaw: string,
+    roleRaw?: unknown,
+    tierRaw?: unknown
+  ): { ok: true; message: ChatMessage; alert: OverlayAlertItem | null } | { ok: false; error: string } => {
+    const validation = validateChatMessageInput(authorRaw, textRaw);
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    const now = Date.now();
+    const role = normalizeRole(roleRaw);
+    const tier = normalizeTier(tierRaw);
+    const alertDecision = shouldTriggerAlert(
+      { text: validation.text, tier, role },
+      state.settings,
+      lastAlertAt,
+      now
+    );
+
+    const message: ChatMessage = {
+      id: crypto.randomUUID(),
+      author: validation.author,
+      text: validation.text,
+      role,
+      tier,
+      timestamp: now,
+      soundIdUsed: alertDecision.soundId,
+      read: false,
+    };
+
+    state.messages = [...state.messages, message].slice(-200);
+
+    let alert: OverlayAlertItem | null = null;
+    if (alertDecision.trigger) {
+      lastAlertAt = now;
+      alert = {
+        id: `alert-${message.id}`,
+        messageId: message.id,
+        author: message.author,
+        text: message.text,
+        role: message.role,
+        tier: message.tier,
+        soundId: alertDecision.soundId,
+        createdAt: now,
+        expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      };
+    }
+
+    persistState();
+    broadcast({ type: 'chat:message', message, alert });
+    return { ok: true, message, alert };
+  };
+
+  const disconnectTwitch = (clearChannel = true): void => {
+    if (twitchReconnectTimer) {
+      clearTimeout(twitchReconnectTimer);
+      twitchReconnectTimer = null;
+    }
+    if (twitchSocket) {
+      twitchSocket.removeAllListeners();
+      try {
+        twitchSocket.close();
+      } catch {
+        // Ignore close errors
+      }
+      twitchSocket = null;
+    }
+    if (clearChannel) {
+      state.twitchChannel = '';
+      persistState();
+    }
+    setTwitchStatus({ state: 'disconnected', channel: state.twitchChannel });
+  };
+
+  const connectToTwitch = (rawChannel: string): { ok: true; channel: string } | { ok: false; error: string } => {
+    const normalized = normalizeTwitchChannel(rawChannel);
+    if (!normalized.valid) {
+      return { ok: false, error: normalized.error };
+    }
+
+    const channel = normalized.channel;
+    disconnectTwitch(false);
+
+    state.twitchChannel = channel;
+    persistState();
+    setTwitchStatus({ state: 'connecting', channel });
+
+    const ws = new WebSocket(TWITCH_IRC_WS_URL);
+    twitchSocket = ws;
+    let lineBuffer = '';
+
+    const connectionTimeout = setTimeout(() => {
+      if (twitchSocket === ws && twitchStatus.state === 'connecting') {
+        ws.close();
+        setTwitchStatus({
+          state: 'error',
+          channel,
+          error: 'Timed out connecting to Twitch chat. Check network access and try again.',
+        });
+      }
+    }, 10000);
+
+    ws.on('open', () => {
+      const anonId = Math.floor(10000 + Math.random() * 89999);
+      ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands\r\n');
+      ws.send('PASS SCHMOOPIIE\r\n');
+      ws.send(`NICK justinfan${anonId}\r\n`);
+      ws.send(`JOIN #${channel}\r\n`);
+    });
+
+    ws.on('message', (data) => {
+      lineBuffer += data.toString();
+      const lines = lineBuffer.split('\r\n');
+      lineBuffer = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        if (!rawLine) continue;
+        const parsed = parseTwitchIrcLine(rawLine);
+
+        if (parsed.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(`PONG :${parsed.target}\r\n`);
+          }
+        } else if (parsed.type === 'joined' && parsed.channel === channel) {
+          clearTimeout(connectionTimeout);
+          setTwitchStatus({ state: 'connected', channel });
+        } else if (parsed.type === 'notice') {
+          if (
+            parsed.msgId === 'msg_channel_suspended' ||
+            parsed.text.toLowerCase().includes('error')
+          ) {
+            clearTimeout(connectionTimeout);
+            setTwitchStatus({
+              state: 'error',
+              channel,
+              error: parsed.text || `Unable to join #${channel}.`,
+            });
+          }
+        } else if (parsed.type === 'privmsg') {
+          createAndBroadcastMessage(
+            parsed.displayName,
+            parsed.text,
+            parsed.role,
+            parsed.isHighlighted ? 'priority' : 'standard'
+          );
+        }
+      }
+    });
+
+    ws.on('error', (err) => {
+      clearTimeout(connectionTimeout);
+      if (twitchSocket !== ws) return;
+      setTwitchStatus({
+        state: 'error',
+        channel,
+        error: `Could not connect to Twitch chat (${err.message || 'network error'}).`,
+      });
+    });
+
+    ws.on('close', () => {
+      clearTimeout(connectionTimeout);
+      if (twitchSocket !== ws) return;
+      twitchSocket = null;
+      if (state.twitchChannel === channel && twitchStatus.state === 'connected') {
+        setTwitchStatus({ state: 'connecting', channel });
+        twitchReconnectTimer = setTimeout(() => {
+          if (state.twitchChannel === channel) {
+            connectToTwitch(channel);
+          }
+        }, 3000);
+      } else if (twitchStatus.state === 'connecting') {
+        setTwitchStatus({
+          state: 'error',
+          channel,
+          error: 'Connection to Twitch chat closed unexpectedly.',
+        });
+      }
+    });
+
+    return { ok: true, channel };
+  };
+
+  // Resume persisted Twitch channel if one was configured previously
+  if (state.twitchChannel) {
+    connectToTwitch(state.twitchChannel);
+  }
+
+  const triggerTestAlert = (authorRaw?: string, textRaw?: string, tierRaw?: unknown): OverlayAlertItem => {
+    const now = Date.now();
+    const tier = normalizeTier(tierRaw);
+    const soundId = state.settings.soundEnabled && state.settings.masterVolume > 0
+      ? resolveSoundSelection(state.settings, tier)
+      : null;
+
+    const alert: OverlayAlertItem = {
+      id: `test-${crypto.randomUUID()}`,
+      messageId: `test-${now}`,
+      author: authorRaw?.trim() || 'Twitch Test Alert',
+      text: textRaw?.trim() || 'Sample Twitch chat alert — custom sound and screen popup active.',
+      role: 'subscriber',
+      tier,
+      soundId,
+      createdAt: now,
+      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      isTest: true,
+    };
+
+    broadcast({ type: 'alert:triggered', alert });
+    return alert;
+  };
+
+  const replayMessageAlert = (messageId: string): OverlayAlertItem | null => {
+    const found = state.messages.find((msg) => msg.id === messageId);
+    if (!found) return null;
+
+    const now = Date.now();
+    const soundId = state.settings.soundEnabled && state.settings.masterVolume > 0
+      ? resolveSoundSelection(state.settings, found.tier)
+      : null;
+
+    const alert: OverlayAlertItem = {
+      id: `replay-${found.id}-${now}`,
+      messageId: found.id,
+      author: found.author,
+      text: found.text,
+      role: found.role,
+      tier: found.tier,
+      soundId,
+      createdAt: now,
+      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+    };
+
+    broadcast({ type: 'alert:triggered', alert });
+    return alert;
+  };
+
+  const applySettingsUpdate = (patch: AlertSettingsPatch): AlertSettings => {
+    const sanitizedPatch: AlertSettingsPatch = { ...patch };
+    if (patch.customSounds !== undefined) {
+      sanitizedPatch.customSounds = sanitizeCustomSounds(patch.customSounds);
+    }
+    state.settings = mergeAlertSettings(state.settings, sanitizedPatch);
+    persistState();
+    broadcast({ type: 'settings:updated', settings: state.settings });
+    return state.settings;
+  };
+
+  wss.on('connection', (ws) => {
+    const initPayload: WsServerEvent = {
+      type: 'init',
+      messages: state.messages,
+      settings: state.settings,
+      connectedCount: wss.clients.size,
+      twitchStatus,
+    };
+    ws.send(JSON.stringify(initPayload));
+    broadcastPresence();
+
+    ws.on('message', (raw) => {
+      try {
+        const event = JSON.parse(raw.toString()) as WsClientEvent;
+        if (!event || typeof event !== 'object') return;
+
+        switch (event.type) {
+          case 'chat:delete': {
+            if (typeof event.messageId === 'string') {
+              const next = state.messages.filter((m) => m.id !== event.messageId);
+              if (next.length !== state.messages.length) {
+                state.messages = next;
+                persistState();
+                broadcast({ type: 'chat:deleted', messageId: event.messageId });
+              }
+            }
+            break;
+          }
+          case 'chat:clear': {
+            state.messages = [];
+            persistState();
+            broadcast({ type: 'chat:cleared' });
+            break;
+          }
+          case 'chat:mark-read': {
+            const targetId = typeof event.messageId === 'string' ? event.messageId : undefined;
+            state.messages = markMessagesRead(state.messages, targetId);
+            persistState();
+            broadcast({ type: 'chat:read', messageId: targetId });
+            break;
+          }
+          case 'alert:test': {
+            triggerTestAlert(event.author, event.text, event.tier);
+            break;
+          }
+          case 'alert:replay': {
+            if (typeof event.messageId === 'string') {
+              replayMessageAlert(event.messageId);
+            }
+            break;
+          }
+          case 'settings:update': {
+            if (event.settings && typeof event.settings === 'object') {
+              applySettingsUpdate(event.settings);
+            }
+            break;
+          }
+          case 'twitch:connect': {
+            if (typeof event.channel === 'string') {
+              connectToTwitch(event.channel);
+            }
+            break;
+          }
+          case 'twitch:disconnect': {
+            disconnectTwitch(true);
+            break;
+          }
+        }
+      } catch (err) {
+        console.warn('Invalid WS message ignored:', err);
+      }
+    });
+
+    ws.on('close', () => {
+      broadcastPresence();
+    });
+  });
+
+  // REST API routes
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, connectedCount: wss.clients.size, twitchStatus });
+  });
+
+  app.get('/api/state', (_req, res) => {
+    res.json({
+      messages: state.messages,
+      settings: state.settings,
+      connectedCount: wss.clients.size,
+      twitchStatus,
+    });
+  });
+
+  app.post('/api/twitch/connect', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const channelRaw = typeof body.channel === 'string' ? body.channel : '';
+    const result = connectToTwitch(channelRaw);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, status: twitchStatus });
+  });
+
+  app.post('/api/twitch/disconnect', (_req, res) => {
+    disconnectTwitch(true);
+    res.json({ ok: true, status: twitchStatus });
+  });
+
+  app.post('/api/messages', (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const result = createAndBroadcastMessage(
+      typeof body?.author === 'string' ? body.author : '',
+      typeof body?.text === 'string' ? body.text : '',
+      body?.role,
+      body?.tier
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ message: result.message, alert: result.alert });
+  });
+
+  app.delete('/api/messages/:id', (req, res) => {
+    const id = req.params.id;
+    const prevLength = state.messages.length;
+    state.messages = state.messages.filter((m) => m.id !== id);
+    if (state.messages.length !== prevLength) {
+      persistState();
+      broadcast({ type: 'chat:deleted', messageId: id });
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/messages/clear', (_req, res) => {
+    state.messages = [];
+    persistState();
+    broadcast({ type: 'chat:cleared' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/messages/read', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const targetId = typeof body.messageId === 'string' ? body.messageId : undefined;
+    state.messages = markMessagesRead(state.messages, targetId);
+    persistState();
+    broadcast({ type: 'chat:read', messageId: targetId });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/alerts/test', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const alert = triggerTestAlert(
+      typeof body.author === 'string' ? body.author : undefined,
+      typeof body.text === 'string' ? body.text : undefined,
+      body.tier
+    );
+    res.json({ ok: true, alert });
+  });
+
+  app.post('/api/alerts/replay', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const messageId = typeof body.messageId === 'string' ? body.messageId : '';
+    const alert = replayMessageAlert(messageId);
+    if (!alert) {
+      res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+    res.json({ ok: true, alert });
+  });
+
+  app.put('/api/settings', (req, res) => {
+    const body = (req.body ?? {}) as AlertSettingsPatch;
+    const updated = applySettingsUpdate(body);
+    res.json({ settings: updated });
+  });
+
+  // Vite middleware in development, static dist in production
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`NotifyChat server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

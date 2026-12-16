@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+[data-app-theme="dark-blue"] {
+  --app-bg: #070b14;
+  --app-surface: #0d1422;
+  --app-toolbar: #0a101c;
+  --app-inset: #060911;
+  --app-border: #1b2842;
+  --app-border-strong: #2b3f66;
+  --app-accent: #38bdf8;
+  --app-accent-hover: #7dd3fc;
+  --app-accent-fg: #04131e;
+  --app-accent-soft: rgba(56, 189, 248, 0.14);
+  --app-accent-soft-hover: rgba(56, 189, 248, 0.22);
+  --app-accent-border: rgba(56, 189, 248, 0.55);
+  --app-accent-text: #7dd3fc;
+  --app-stage-radial: rgba(29, 78, 216, 0.38);
+  --app-unread-bg: rgba(56, 189, 248, 0.08);
+  --app-row-hover: rgba(30, 41, 59, 0.42);
+}
+
+[data-app-theme="dark-purple"] {
+  --app-bg: #0a0714;
+  --app-surface: #130e24;
+  --app-toolbar: #0e0a1b;
+  --app-inset: #07050f;
+  --app-border: #2b1f4a;
+  --app-border-strong: #42306f;
+  --app-accent: #a78bfa;
+  --app-accent-hover: #c4b5fd;
+  --app-accent-fg: #130726;
+  --app-accent-soft: rgba(167, 139, 250, 0.15);
+  --app-accent-soft-hover: rgba(167, 139, 250, 0.24);
+  --app-accent-border: rgba(167, 139, 250, 0.58);
+  --app-accent-text: #c4b5fd;
+  --app-stage-radial: rgba(109, 40, 217, 0.36);
+  --app-unread-bg: rgba(167, 139, 250, 0.08);
+  --app-row-hover: rgba(46, 31, 82, 0.42);
+}
+
+[data-app-theme="dark-green"] {
+  --app-bg: #060f0b;
+  --app-surface: #0c1b15;
+  --app-toolbar: #091510;
+  --app-inset: #050b08;
+  --app-border: #19382b;
+  --app-border-strong: #275542;
+  --app-accent: #34d399;
+  --app-accent-hover: #6ee7b7;
+  --app-accent-fg: #031b12;
+  --app-accent-soft: rgba(52, 211, 153, 0.14);
+  --app-accent-soft-hover: rgba(52, 211, 153, 0.22);
+  --app-accent-border: rgba(52, 211, 153, 0.55);
+  --app-accent-text: #6ee7b7;
+  --app-stage-radial: rgba(5, 150, 105, 0.35);
+  --app-unread-bg: rgba(52, 211, 153, 0.08);
+  --app-row-hover: rgba(16, 48, 36, 0.48);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--app-bg);
+    color: #f1f5f9;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes overlayEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-overlay-enter {
+  animation: overlayEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-overlay-enter {
+    animation: none;
+  }
+}
