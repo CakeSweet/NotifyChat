@@ -19,23 +19,23 @@ jobs:
       matrix:
         include:
           - platform: ubuntu-22.04
-            args: ''
+            args: '--bundles deb,appimage'
             label: linux
           - platform: windows-latest
-            args: ''
+            args: '--bundles nsis'
             label: windows
           - platform: macos-latest
-            args: '--target universal-apple-darwin'
+            args: '--bundles dmg,app --target universal-apple-darwin'
             label: macos-universal
 
     runs-on: ${{ matrix.platform }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -45,6 +45,13 @@ jobs:
       - name: Add macOS universal Rust targets
         if: matrix.platform == 'macos-latest'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Ensure Cargo.lock exists
+        shell: bash
+        run: |
+          if [ ! -f src-tauri/Cargo.lock ]; then
+            cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+          fi
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -57,45 +64,53 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            libssl-dev \
+            libfuse2 \
             xdg-utils
 
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund
 
       - name: Run unit tests & TypeScript check
+        shell: bash
         run: |
+          set -e
           npm run lint
           npx tsx --test src/shared/chatLogic.test.ts
           npx tsx --test src/shared/twitchIrc.test.ts
 
       - name: Compile Tauri installers (branch / manual build)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          uploadWorkflowArtifacts: true
-          args: ${{ matrix.args }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: npx tauri build --ci ${{ matrix.args }}
 
       - name: Compile Tauri installers (tagged release)
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'NotifyChat ${{ github.ref_name }}'
-          releaseBody: 'Desktop installers for Windows (.exe / .msi), macOS (.dmg), and Linux (.AppImage / .deb).'
+          releaseBody: 'Desktop installers for Windows (.exe), macOS (.dmg), and Linux (.AppImage / .deb).'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
       - name: Upload installer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: notifychat-installers-${{ matrix.label }}
           path: |

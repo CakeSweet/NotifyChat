@@ -1,14 +1,16 @@
 import { Bell, Volume2 } from 'lucide-react';
 import {
   formatTimeLabel,
-  getRoleDisplayLabel,
+  type AppLanguage,
   type OverlayAlertItem,
   type OverlayConfig,
 } from '../shared/chatLogic';
+import { getTranslations } from '../shared/i18n';
 
 interface OverlayRendererProps {
   alerts: OverlayAlertItem[];
   config: OverlayConfig;
+  language?: AppLanguage;
   compact?: boolean;
   fixed?: boolean;
 }
@@ -47,9 +49,11 @@ function getCardThemeClasses(theme: OverlayConfig['theme'], isPriority: boolean)
 export function OverlayRenderer({
   alerts,
   config,
+  language = 'en',
   compact = false,
   fixed = false,
 }: OverlayRendererProps) {
+  const tr = getTranslations(language);
   const positionClasses = getPositionClasses(config.position, compact);
   const maxWidthClass = compact ? 'max-w-[280px]' : 'max-w-[420px]';
 
@@ -98,7 +102,7 @@ export function OverlayRenderer({
                 <div className="flex items-center gap-1.5 text-xs text-slate-400 shrink-0">
                   {config.showRoleLabel && (
                     <span className={isPriority ? 'text-[var(--app-accent-text)] font-medium' : ''}>
-                      {isPriority ? 'Priority' : getRoleDisplayLabel(alert.role)}
+                      {isPriority ? tr.feed.priorityBadge : tr.feed.roles[alert.role]}
                     </span>
                   )}
                   {config.showRoleLabel && config.showTimestamp && (

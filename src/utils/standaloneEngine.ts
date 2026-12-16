@@ -22,6 +22,7 @@ import {
   parseTwitchIrcLine,
   type TwitchStatus,
 } from '../shared/twitchIrc';
+import { getTranslations } from '../shared/i18n';
 
 const STORAGE_KEY = 'notifychat.standalone.v1';
 const CHANNEL_NAME = 'notifychat-standalone-sync';
@@ -387,11 +388,12 @@ export function createStandaloneController(
         ? resolveSoundSelection(state.settings, tier)
         : null;
 
+    const tr = getTranslations(state.settings.language);
     const alert: OverlayAlertItem = {
       id: `test-${makeId()}`,
       messageId: `test-${now}`,
-      author: 'Twitch Test Alert',
-      text: 'Sample Twitch chat alert — custom sound and screen popup active.',
+      author: tr.alerts.testAuthor,
+      text: tr.alerts.testMessage,
       role: 'subscriber',
       tier,
       soundId,

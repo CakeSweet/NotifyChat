@@ -1,21 +1,26 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Radio, Unplug } from 'lucide-react';
+import type { AppLanguage } from '../shared/chatLogic';
+import { getTranslations } from '../shared/i18n';
 import { normalizeTwitchChannel, type TwitchStatus } from '../shared/twitchIrc';
 
 interface TwitchConnectBarProps {
   twitchStatus: TwitchStatus;
+  language: AppLanguage;
   onConnect: (channel: string) => Promise<{ ok: boolean; error?: string }>;
   onDisconnect: () => Promise<void>;
 }
 
 export function TwitchConnectBar({
   twitchStatus,
+  language,
   onConnect,
   onDisconnect,
 }: TwitchConnectBarProps) {
   const [channelInput, setChannelInput] = useState(twitchStatus.channel || '');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const tr = getTranslations(language);
 
   useEffect(() => {
     if (twitchStatus.channel) {
@@ -31,7 +36,11 @@ export function TwitchConnectBar({
     setFormError(null);
     const parsed = normalizeTwitchChannel(channelInput);
     if (parsed.valid === false) {
-      setFormError(parsed.error);
+      setFormError(
+        channelInput.trim().length === 0
+          ? tr.twitch.emptyChannelError
+          : tr.twitch.invalidChannelError
+      );
       return;
     }
 
@@ -39,7 +48,7 @@ export function TwitchConnectBar({
     const res = await onConnect(parsed.channel);
     setSubmitting(false);
     if (!res.ok) {
-      setFormError(res.error ?? 'Could not connect to Twitch channel.');
+      setFormError(res.error ?? tr.twitch.connectFailedError);
     }
   };
 
@@ -55,7 +64,7 @@ export function TwitchConnectBar({
               id="twitch-connect-heading"
               className="font-display text-base font-semibold text-slate-50"
             >
-              Twitch Channel Connection
+              {tr.twitch.heading}
             </h2>
 
             <span className="inline-flex items-center gap-1.5 text-xs font-medium">
@@ -83,17 +92,17 @@ export function TwitchConnectBar({
                 }
               >
                 {isConnected
-                  ? `Listening to #${twitchStatus.channel}`
+                  ? tr.twitch.listeningTo(twitchStatus.channel)
                   : isConnecting
-                    ? `Connecting to #${twitchStatus.channel}...`
+                    ? tr.twitch.connectingTo(twitchStatus.channel)
                     : twitchStatus.state === 'error'
-                      ? 'Connection error'
-                      : 'Not connected'}
+                      ? tr.twitch.connectionError
+                      : tr.twitch.notConnected}
               </span>
             </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            Connect your Twitch channel to hear custom sound alerts and see incoming chat popups on your screen.
+            {tr.twitch.subtitle}
           </p>
         </div>
 
@@ -102,7 +111,7 @@ export function TwitchConnectBar({
           className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 lg:min-w-[420px]"
         >
           <label htmlFor="twitch-channel-input" className="sr-only">
-            Twitch channel name
+            {tr.twitch.channelInputLabel}
           </label>
           <input
             id="twitch-channel-input"
@@ -112,7 +121,7 @@ export function TwitchConnectBar({
               setChannelInput(e.target.value);
               if (formError) setFormError(null);
             }}
-            placeholder="Channel name (e.g. shroud or twitch.tv/name)"
+            placeholder={tr.twitch.channelPlaceholder}
             className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-[var(--app-accent-border)] focus:outline-none"
           />
 
@@ -124,10 +133,10 @@ export function TwitchConnectBar({
             <Radio className="h-3.5 w-3.5" />
             <span>
               {submitting
-                ? 'Connecting...'
+                ? tr.twitch.connectingBtn
                 : isConnected || isConnecting
-                  ? 'Switch Channel'
-                  : 'Connect Twitch'}
+                  ? tr.twitch.switchChannelBtn
+                  : tr.twitch.connectBtn}
             </span>
           </button>
 
@@ -138,7 +147,7 @@ export function TwitchConnectBar({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-inset)] px-3 py-2 text-xs font-medium text-slate-200 hover:border-rose-500/50 hover:text-rose-300 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
             >
               <Unplug className="h-3.5 w-3.5" />
-              <span>Disconnect</span>
+              <span>{tr.twitch.disconnectBtn}</span>
             </button>
           )}
         </form>

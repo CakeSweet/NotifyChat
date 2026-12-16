@@ -5,6 +5,7 @@ import {
   type AlertSettings,
   type CustomSound,
 } from '../shared/chatLogic';
+import { getTranslations } from '../shared/i18n';
 
 interface SoundAlertPanelProps {
   settings: AlertSettings;
@@ -23,6 +24,7 @@ export function SoundAlertPanel({
 }: SoundAlertPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const tr = getTranslations(settings.language);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     setUploadError(null);
@@ -30,13 +32,13 @@ export function SoundAlertPanel({
     if (!file) return;
 
     if (!file.type.startsWith('audio/')) {
-      setUploadError('Please select an audio file (.mp3, .wav, .ogg, .m4a).');
+      setUploadError(tr.soundStudio.invalidAudioType);
       e.target.value = '';
       return;
     }
 
     if (file.size > 1_500_000) {
-      setUploadError('Audio file must be 1.5 MB or smaller.');
+      setUploadError(tr.soundStudio.fileTooLarge);
       e.target.value = '';
       return;
     }
@@ -45,7 +47,7 @@ export function SoundAlertPanel({
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl.startsWith('data:audio/')) {
-        setUploadError('Could not read audio file data.');
+        setUploadError(tr.soundStudio.readAudioError);
         return;
       }
       const cleanName = file.name.replace(/\.[^/.]+$/, '').slice(0, 40) || 'Custom Alert';
@@ -89,10 +91,10 @@ export function SoundAlertPanel({
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 id="sound-studio-heading" className="font-display text-base font-semibold text-slate-50">
-            Sound Alert Studio
+            {tr.soundStudio.heading}
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Choose a built-in chime or upload your own custom audio alert.
+            {tr.soundStudio.subtitle}
           </p>
         </div>
 
@@ -109,12 +111,12 @@ export function SoundAlertPanel({
           {settings.soundEnabled ? (
             <>
               <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Sound Active</span>
+              <span>{tr.soundStudio.soundActive}</span>
             </>
           ) : (
             <>
               <VolumeX className="h-3.5 w-3.5" />
-              <span>Muted</span>
+              <span>{tr.soundStudio.muted}</span>
             </>
           )}
         </button>
@@ -123,14 +125,14 @@ export function SoundAlertPanel({
       {!audioUnlocked && settings.soundEnabled && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] px-3.5 py-2.5">
           <p className="text-xs text-[var(--app-accent-text)]">
-            Audio waits for one click before playing automatic alerts.
+            {tr.soundStudio.audioWaitingHint}
           </p>
           <button
             type="button"
             onClick={() => void onEnableAudio()}
             className="rounded-md bg-[var(--app-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--app-accent-fg)] hover:bg-[var(--app-accent-hover)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent-hover)]"
           >
-            Enable Audio
+            {tr.soundStudio.enableAudio}
           </button>
         </div>
       )}
@@ -140,7 +142,7 @@ export function SoundAlertPanel({
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
             <label htmlFor="master-volume-slider" className="font-medium text-slate-300">
-              Master Alert Volume
+              {tr.soundStudio.masterVolume}
             </label>
             <span className="font-mono text-slate-300 tabular-nums">{volumePercent}%</span>
           </div>
@@ -160,7 +162,7 @@ export function SoundAlertPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label htmlFor="standard-sound-select" className="block text-xs font-medium text-slate-400 mb-1">
-              Standard Message Sound
+              {tr.soundStudio.standardSound}
             </label>
             <select
               id="standard-sound-select"
@@ -168,7 +170,7 @@ export function SoundAlertPanel({
               onChange={(e) => void onUpdateSettings({ selectedSoundId: e.target.value })}
               className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
             >
-              <optgroup label="Studio Presets">
+              <optgroup label={tr.soundStudio.studioPresetsGroup}>
                 {SOUND_PRESETS.map((preset) => (
                   <option key={preset.id} value={preset.id}>
                     {preset.name}
@@ -176,7 +178,7 @@ export function SoundAlertPanel({
                 ))}
               </optgroup>
               {settings.customSounds.length > 0 && (
-                <optgroup label="Custom Sounds">
+                <optgroup label={tr.soundStudio.customSoundsGroup}>
                   {settings.customSounds.map((sound) => (
                     <option key={sound.id} value={sound.id}>
                       {sound.name}
@@ -189,7 +191,7 @@ export function SoundAlertPanel({
 
           <div>
             <label htmlFor="priority-sound-select" className="block text-xs font-medium text-slate-400 mb-1">
-              Priority Alert Sound
+              {tr.soundStudio.prioritySound}
             </label>
             <select
               id="priority-sound-select"
@@ -197,7 +199,7 @@ export function SoundAlertPanel({
               onChange={(e) => void onUpdateSettings({ prioritySoundId: e.target.value })}
               className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
             >
-              <optgroup label="Studio Presets">
+              <optgroup label={tr.soundStudio.studioPresetsGroup}>
                 {SOUND_PRESETS.map((preset) => (
                   <option key={preset.id} value={preset.id}>
                     {preset.name}
@@ -205,7 +207,7 @@ export function SoundAlertPanel({
                 ))}
               </optgroup>
               {settings.customSounds.length > 0 && (
-                <optgroup label="Custom Sounds">
+                <optgroup label={tr.soundStudio.customSoundsGroup}>
                   {settings.customSounds.map((sound) => (
                     <option key={sound.id} value={sound.id}>
                       {sound.name}
@@ -221,7 +223,7 @@ export function SoundAlertPanel({
       {/* Built-in Presets Quick Preview */}
       <div className="space-y-2">
         <span className="block text-xs font-medium text-slate-400">
-          Studio Presets
+          {tr.soundStudio.studioPresetsTitle}
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {SOUND_PRESETS.map((preset) => {
@@ -248,7 +250,7 @@ export function SoundAlertPanel({
                 <button
                   type="button"
                   onClick={() => void onPreviewSound(preset.id)}
-                  aria-label={`Preview ${preset.name}`}
+                  aria-label={tr.soundStudio.previewPresetAria(preset.name)}
                   className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-300 hover:border-slate-500 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
                 >
                   <Play className="h-3.5 w-3.5" />
@@ -264,10 +266,10 @@ export function SoundAlertPanel({
         <div className="flex items-center justify-between gap-3">
           <div>
             <span className="block text-xs font-medium text-slate-300">
-              Custom Sound Files
+              {tr.soundStudio.customSoundFiles}
             </span>
             <span className="text-[11px] text-slate-400">
-              MP3, WAV, or OGG up to 1.5 MB
+              {tr.soundStudio.customSoundHint}
             </span>
           </div>
 
@@ -285,7 +287,7 @@ export function SoundAlertPanel({
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-inset)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
           >
             <Upload className="h-3.5 w-3.5" />
-            <span>Upload Sound</span>
+            <span>{tr.soundStudio.uploadSound}</span>
           </button>
         </div>
 
@@ -319,7 +321,7 @@ export function SoundAlertPanel({
                     <button
                       type="button"
                       onClick={() => void onPreviewSound(sound.id)}
-                      aria-label={`Preview custom sound ${sound.name}`}
+                      aria-label={tr.soundStudio.previewCustomAria(sound.name)}
                       className="flex h-8 w-8 items-center justify-center rounded-md text-slate-300 hover:bg-[var(--app-surface)] hover:text-white"
                     >
                       <Play className="h-3.5 w-3.5" />
@@ -327,7 +329,7 @@ export function SoundAlertPanel({
                     <button
                       type="button"
                       onClick={() => handleDeleteCustomSound(sound.id)}
-                      aria-label={`Delete custom sound ${sound.name}`}
+                      aria-label={tr.soundStudio.deleteCustomAria(sound.name)}
                       className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-[var(--app-surface)] hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -345,7 +347,7 @@ export function SoundAlertPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label htmlFor="cooldown-select" className="block text-xs font-medium text-slate-400 mb-1">
-              Alert Cooldown
+              {tr.soundStudio.alertCooldown}
             </label>
             <select
               id="cooldown-select"
@@ -355,24 +357,25 @@ export function SoundAlertPanel({
               }
               className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
             >
-              <option value={0}>No cooldown (0s)</option>
-              <option value={1}>1 second</option>
-              <option value={3}>3 seconds</option>
-              <option value={5}>5 seconds</option>
-              <option value={10}>10 seconds</option>
+              <option value={0}>{tr.soundStudio.noCooldown}</option>
+              {[1, 3, 5, 10].map((sec) => (
+                <option key={sec} value={sec}>
+                  {tr.soundStudio.cooldownSecond(sec)}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label htmlFor="keyword-filter-input" className="block text-xs font-medium text-slate-400 mb-1">
-              Keyword Filter (optional)
+              {tr.soundStudio.keywordFilter}
             </label>
             <input
               id="keyword-filter-input"
               type="text"
               value={settings.keywordFilter}
               onChange={(e) => void onUpdateSettings({ keywordFilter: e.target.value })}
-              placeholder="e.g. question, mod"
+              placeholder={tr.soundStudio.keywordPlaceholder}
               className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-[var(--app-accent-border)] focus:outline-none"
             />
           </div>
@@ -388,7 +391,7 @@ export function SoundAlertPanel({
             className="h-4 w-4 rounded border-slate-700 bg-[var(--app-inset)] accent-[var(--app-accent)]"
           />
           <span className="text-xs text-slate-300">
-            Only trigger sound &amp; overlay for Priority messages
+            {tr.soundStudio.onlyPriorityLabel}
           </span>
         </label>
       </div>

@@ -39,7 +39,13 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "Portuguese",
+          "PortugueseBR"
+        ],
+        "displayLanguageSelector": true
       }
     }
   }

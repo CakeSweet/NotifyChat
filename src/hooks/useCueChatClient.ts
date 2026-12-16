@@ -16,6 +16,7 @@ import {
   type WsServerEvent,
 } from '../shared/chatLogic';
 import type { TwitchStatus } from '../shared/twitchIrc';
+import { getTranslations } from '../shared/i18n';
 import {
   isAudioContextRunning,
   playAlertSound,
@@ -118,6 +119,7 @@ export function useCueChatClient(options?: {
   const handleIncomingAlert = useCallback((alert: OverlayAlertItem | null) => {
     if (!alert) return;
     const currentSettings = settingsRef.current;
+    const tr = getTranslations(currentSettings.language);
     setActiveAlerts((prev) =>
       enqueueOverlayAlert(prev, alert, currentSettings.overlay.maxVisible)
     );
@@ -130,7 +132,7 @@ export function useCueChatClient(options?: {
       Notification.permission === 'granted'
     ) {
       try {
-        new Notification(`Twitch chat: ${alert.author}`, {
+        new Notification(tr.alerts.desktopTitle(alert.author), {
           body: alert.text,
           tag: alert.id,
         });
@@ -147,13 +149,13 @@ export function useCueChatClient(options?: {
       ).then((res) => {
         if (res.played) {
           setAudioUnlocked(true);
-          setLastAlertNotice(`Alert played for ${alert.author}`);
+          setLastAlertNotice(tr.alerts.alertPlayed(alert.author));
         } else if (res.reason === 'blocked') {
-          setLastAlertNotice('Visual alert shown (click Enable Audio for sound)');
+          setLastAlertNotice(tr.alerts.visualOnlyBlocked);
         }
       });
     } else {
-      setLastAlertNotice(`Alert shown for ${alert.author}`);
+      setLastAlertNotice(tr.alerts.alertShown(alert.author));
     }
   }, []);
 
@@ -482,18 +484,19 @@ export function useCueChatClient(options?: {
   const unreadCount = countUnreadMessages(messages);
 
   useEffect(() => {
-    const defaultTitle = 'NotifyChat — Streamer Chat Alert Monitor & Sound Cues';
+    const tr = getTranslations(settings.language);
+    const defaultTitle = tr.alerts.defaultTitle;
     if (!playAudioEnabled || !settings.flashTabTitle || unreadCount === 0) {
       document.title = defaultTitle;
       return;
     }
 
     let toggle = false;
-    document.title = `(${unreadCount}) New Twitch Chat! — NotifyChat`;
+    document.title = tr.alerts.flashTitle(unreadCount);
     const timer = window.setInterval(() => {
       toggle = !toggle;
       document.title = toggle
-        ? `(${unreadCount}) New Twitch Chat! — NotifyChat`
+        ? tr.alerts.flashTitle(unreadCount)
         : defaultTitle;
     }, 1200);
 
@@ -501,7 +504,7 @@ export function useCueChatClient(options?: {
       window.clearInterval(timer);
       document.title = defaultTitle;
     };
-  }, [playAudioEnabled, settings.flashTabTitle, unreadCount]);
+  }, [playAudioEnabled, settings.flashTabTitle, settings.language, unreadCount]);
 
   return {
     messages,

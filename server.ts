@@ -27,6 +27,7 @@ import {
   parseTwitchIrcLine,
   type TwitchStatus,
 } from './src/shared/twitchIrc.ts';
+import { getTranslations } from './src/shared/i18n.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -348,11 +349,12 @@ async function startServer(): Promise<void> {
       ? resolveSoundSelection(state.settings, tier)
       : null;
 
+    const tr = getTranslations(state.settings.language);
     const alert: OverlayAlertItem = {
       id: `test-${crypto.randomUUID()}`,
       messageId: `test-${now}`,
-      author: authorRaw?.trim() || 'Twitch Test Alert',
-      text: textRaw?.trim() || 'Sample Twitch chat alert — custom sound and screen popup active.',
+      author: authorRaw?.trim() || tr.alerts.testAuthor,
+      text: textRaw?.trim() || tr.alerts.testMessage,
       role: 'subscriber',
       tier,
       soundId,

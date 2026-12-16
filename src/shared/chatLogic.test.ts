@@ -180,10 +180,12 @@ test('filterMessages and mergeAlertSettings behave deterministically', () => {
 
   const merged = mergeAlertSettings(DEFAULT_SETTINGS, {
     appTheme: 'dark-purple',
+    language: 'pt',
     masterVolume: 2.5,
     overlay: { durationSeconds: 99, maxVisible: 0, position: 'top-right' },
   });
   assert.equal(merged.appTheme, 'dark-purple');
+  assert.equal(merged.language, 'pt');
   assert.equal(merged.masterVolume, 1);
   assert.equal(merged.overlay.durationSeconds, 20);
   assert.equal(merged.overlay.maxVisible, 1);
@@ -191,6 +193,8 @@ test('filterMessages and mergeAlertSettings behave deterministically', () => {
 
   const invalidThemeMerged = mergeAlertSettings(merged, {
     appTheme: 'neon-pink' as AlertSettings['appTheme'],
+    language: 'fr' as AlertSettings['language'],
   });
   assert.equal(invalidThemeMerged.appTheme, 'dark-purple');
+  assert.equal(invalidThemeMerged.language, 'pt');
 });

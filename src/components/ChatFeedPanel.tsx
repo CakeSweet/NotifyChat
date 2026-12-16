@@ -3,10 +3,11 @@ import { BellRing, Check, Search, Trash2 } from 'lucide-react';
 import {
   filterMessages,
   formatTimeLabel,
-  getRoleDisplayLabel,
+  type AppLanguage,
   type ChatMessage,
   type ChatRole,
 } from '../shared/chatLogic';
+import { getTranslations } from '../shared/i18n';
 import type { TwitchStatus } from '../shared/twitchIrc';
 
 interface ChatFeedPanelProps {
@@ -14,6 +15,7 @@ interface ChatFeedPanelProps {
   unreadCount: number;
   twitchStatus: TwitchStatus;
   loading: boolean;
+  language: AppLanguage;
   onDeleteMessage: (messageId: string) => Promise<void>;
   onClearMessages: () => Promise<void>;
   onMarkAsRead: (messageId?: string) => Promise<void>;
@@ -21,11 +23,11 @@ interface ChatFeedPanelProps {
   onTriggerTestAlert: () => Promise<void>;
 }
 
-const ROLE_FILTERS: Array<{ value: ChatRole | 'all'; label: string }> = [
-  { value: 'all', label: 'All' },
-  { value: 'viewer', label: 'Viewers' },
-  { value: 'subscriber', label: 'Subscribers' },
-  { value: 'moderator', label: 'Moderators' },
+const ROLE_FILTER_VALUES: Array<ChatRole | 'all'> = [
+  'all',
+  'viewer',
+  'subscriber',
+  'moderator',
 ];
 
 export function ChatFeedPanel({
@@ -33,6 +35,7 @@ export function ChatFeedPanel({
   unreadCount,
   twitchStatus,
   loading,
+  language,
   onDeleteMessage,
   onClearMessages,
   onMarkAsRead,
@@ -41,6 +44,7 @@ export function ChatFeedPanel({
 }: ChatFeedPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<ChatRole | 'all'>('all');
+  const tr = getTranslations(language);
 
   const visibleMessages = useMemo(
     () => filterMessages(messages, searchQuery, roleFilter),
@@ -56,34 +60,36 @@ export function ChatFeedPanel({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--app-border)] px-5 py-4">
         <div>
           <h1 id="chat-feed-heading" className="font-display text-lg font-semibold text-slate-50">
-            Incoming Twitch Chat
+            {tr.feed.heading}
           </h1>
           <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-            {messages.length} {messages.length === 1 ? 'message' : 'messages'}
+            {messages.length}{' '}
+            {messages.length === 1 ? tr.feed.messageSingular : tr.feed.messagePlural}
             {unreadCount > 0 && (
               <span className="text-[var(--app-accent-text)] font-medium">
-                {' '}· {unreadCount} unread
+                {' '}
+                {tr.feed.unreadSuffix(unreadCount)}
               </span>
             )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg bg-[var(--app-inset)] p-1 border border-[var(--app-border)]">
-            {ROLE_FILTERS.map((item) => {
-              const active = roleFilter === item.value;
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[var(--app-inset)] p-1 border border-[var(--app-border)]">
+            {ROLE_FILTER_VALUES.map((filterValue) => {
+              const active = roleFilter === filterValue;
               return (
                 <button
-                  key={item.value}
+                  key={filterValue}
                   type="button"
-                  onClick={() => setRoleFilter(item.value)}
+                  onClick={() => setRoleFilter(filterValue)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
                     active
                       ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {item.label}
+                  {tr.feed.filters[filterValue]}
                 </button>
               );
             })}
@@ -95,7 +101,7 @@ export function ChatFeedPanel({
               onClick={() => void onMarkAsRead()}
               className="px-3 py-1.5 text-xs font-medium text-[var(--app-accent-text)] hover:text-white border border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] hover:bg-[var(--app-accent-soft-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
             >
-              Mark All Read
+              {tr.feed.markAllRead}
             </button>
           )}
 
@@ -105,7 +111,7 @@ export function ChatFeedPanel({
               onClick={() => void onClearMessages()}
               className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white border border-[var(--app-border-strong)] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
             >
-              Clear Chat
+              {tr.feed.clearChat}
             </button>
           )}
         </div>
@@ -114,7 +120,7 @@ export function ChatFeedPanel({
       {/* Search bar */}
       <div className="border-b border-[var(--app-border)] px-5 py-2.5 bg-[var(--app-toolbar)]">
         <label htmlFor="chat-search-input" className="sr-only">
-          Filter Twitch chat messages
+          {tr.feed.searchLabel}
         </label>
         <div className="relative flex items-center">
           <Search className="h-4 w-4 text-slate-500 pointer-events-none absolute left-3" />
@@ -123,7 +129,7 @@ export function ChatFeedPanel({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter by Twitch username or message..."
+            placeholder={tr.feed.searchPlaceholder}
             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-[var(--app-accent-border)] focus:outline-none"
           />
         </div>
@@ -135,7 +141,7 @@ export function ChatFeedPanel({
         className="flex-1 min-h-[420px] max-h-[680px] overflow-y-auto divide-y divide-[var(--app-border)]"
       >
         {loading ? (
-          <div className="p-5 space-y-3" aria-label="Loading chat messages">
+          <div className="p-5 space-y-3" aria-label={tr.feed.loadingLabel}>
             {[1, 2, 3].map((row) => (
               <div key={row} className="h-14 rounded-lg bg-[var(--app-inset)] animate-pulse" />
             ))}
@@ -145,16 +151,16 @@ export function ChatFeedPanel({
             <p className="font-display text-base font-medium text-slate-200">
               {messages.length === 0
                 ? twitchStatus.state === 'connected'
-                  ? `Listening to #${twitchStatus.channel}`
-                  : 'Waiting for Twitch chat connection'
-                : 'No messages match this filter'}
+                  ? tr.twitch.listeningTo(twitchStatus.channel)
+                  : tr.feed.waitingTitle
+                : tr.feed.noMatchTitle}
             </p>
             <p className="mt-1.5 max-w-md text-sm text-slate-400">
               {messages.length === 0
                 ? twitchStatus.state === 'connected'
-                  ? 'New messages sent in your Twitch chat will appear here, play your custom sound alert, and pop up on your screen.'
-                  : 'Enter your Twitch channel above and click Connect Twitch. Every incoming message will alert you with your custom sound and screen popup.'
-                : 'Try clearing the search query or switching back to All roles.'}
+                  ? tr.feed.listeningHint
+                  : tr.feed.waitingHint
+                : tr.feed.noMatchHint}
             </p>
             {messages.length === 0 && (
               <button
@@ -163,7 +169,7 @@ export function ChatFeedPanel({
                 className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-inset)] px-4 py-2 text-xs font-medium text-slate-100 hover:border-[var(--app-accent-border)] hover:text-[var(--app-accent-text)] transition-colors"
               >
                 <BellRing className="h-3.5 w-3.5" />
-                <span>Send Test Alert</span>
+                <span>{tr.feed.sendTestAlert}</span>
               </button>
             )}
           </div>
@@ -189,7 +195,7 @@ export function ChatFeedPanel({
                       {msg.author}
                     </span>
                     <span className="text-xs text-slate-400">
-                      {getRoleDisplayLabel(msg.role)}
+                      {tr.feed.roles[msg.role]}
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
                       <span className="text-slate-600" aria-hidden="true">
@@ -202,7 +208,7 @@ export function ChatFeedPanel({
                         <span className="text-slate-600" aria-hidden="true">
                           ·
                         </span>
-                        <span>Unread</span>
+                        <span>{tr.feed.unreadBadge}</span>
                       </span>
                     )}
                     {isPriority && (
@@ -210,7 +216,7 @@ export function ChatFeedPanel({
                         <span className="text-slate-600" aria-hidden="true">
                           ·
                         </span>
-                        <span>Priority</span>
+                        <span>{tr.feed.priorityBadge}</span>
                       </span>
                     )}
                   </div>
@@ -224,8 +230,8 @@ export function ChatFeedPanel({
                     <button
                       type="button"
                       onClick={() => void onMarkAsRead(msg.id)}
-                      aria-label={`Mark message from ${msg.author} as read`}
-                      title="Mark as read"
+                      aria-label={tr.feed.markReadAria(msg.author)}
+                      title={tr.feed.markReadTitle}
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-emerald-400 hover:bg-[var(--app-inset)] hover:text-emerald-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
                     >
                       <Check className="h-4 w-4" />
@@ -234,8 +240,8 @@ export function ChatFeedPanel({
                   <button
                     type="button"
                     onClick={() => void onReplayAlert(msg.id)}
-                    aria-label={`Replay alert for ${msg.author}`}
-                    title="Replay Alert Sound & Popup"
+                    aria-label={tr.feed.replayAria(msg.author)}
+                    title={tr.feed.replayTitle}
                     className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-[var(--app-inset)] hover:text-[var(--app-accent-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
                   >
                     <BellRing className="h-4 w-4" />
@@ -243,8 +249,8 @@ export function ChatFeedPanel({
                   <button
                     type="button"
                     onClick={() => void onDeleteMessage(msg.id)}
-                    aria-label={`Delete message from ${msg.author}`}
-                    title="Delete message"
+                    aria-label={tr.feed.deleteAria(msg.author)}
+                    title={tr.feed.deleteTitle}
                     className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-[var(--app-inset)] hover:text-rose-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
                   >
                     <Trash2 className="h-4 w-4" />

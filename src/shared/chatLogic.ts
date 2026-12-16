@@ -3,6 +3,7 @@ export type AlertTier = 'standard' | 'priority';
 export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export type OverlayTheme = 'studio-dark' | 'frosted-glass' | 'high-contrast';
 export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue';
+export type AppLanguage = 'en' | 'pt';
 export type AppView = 'console' | 'overlay';
 
 export type SoundPresetId =
@@ -40,6 +41,7 @@ export interface OverlayConfig {
 
 export interface AlertSettings {
   appTheme: AppTheme;
+  language: AppLanguage;
   soundEnabled: boolean;
   masterVolume: number;
   selectedSoundId: string;
@@ -206,8 +208,14 @@ export const APP_THEMES: Array<{
   { id: 'dark-blue', label: 'Dark Blue', bgHex: '#070B14', swatchHex: '#38BDF8' },
 ];
 
+export const APP_LANGUAGES: Array<{ id: AppLanguage; label: string }> = [
+  { id: 'en', label: 'English' },
+  { id: 'pt', label: 'Português' },
+];
+
 export const DEFAULT_SETTINGS: AlertSettings = {
   appTheme: 'dark-blue',
+  language: 'en',
   soundEnabled: true,
   masterVolume: 0.75,
   selectedSoundId: 'studio-chime',
@@ -375,10 +383,16 @@ export function mergeAlertSettings(
       ? patch.appTheme
       : current.appTheme;
 
+  const nextLanguage: AppLanguage =
+    patch.language === 'en' || patch.language === 'pt'
+      ? patch.language
+      : current.language;
+
   return {
     ...current,
     ...patch,
     appTheme: nextAppTheme,
+    language: nextLanguage,
     masterVolume: nextVolume,
     cooldownSeconds: nextCooldown,
     customSounds: Array.isArray(patch.customSounds) ? patch.customSounds : current.customSounds,
