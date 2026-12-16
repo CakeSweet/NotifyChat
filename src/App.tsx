@@ -6,6 +6,7 @@ import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
 import { ToastOverlay } from './components/ToastOverlay';
 import { TwitchConnectBar } from './components/TwitchConnectBar';
+import { UpdateButton } from './components/UpdateButton';
 import { useCueChatClient } from './hooks/useCueChatClient';
 import {
   APP_LANGUAGES,
@@ -316,6 +317,11 @@ function NotifyChatApp() {
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
+            <UpdateButton
+              language={settings.language}
+              enabled={isTauriDesktop}
+            />
+
             <div className="flex items-center gap-2">
               <label
                 htmlFor="program-language-select"

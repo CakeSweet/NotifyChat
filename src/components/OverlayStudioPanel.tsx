@@ -89,7 +89,7 @@ export function OverlayStudioPanel({
   return (
     <section
       aria-labelledby="overlay-studio-heading"
-      className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 sm:p-5 space-y-4"
+      className="app-card rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 sm:p-5 space-y-4"
     >
       <div>
         <h2 id="overlay-studio-heading" className="font-display text-base font-semibold text-slate-50">

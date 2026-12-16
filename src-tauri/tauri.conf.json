@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NotifyChat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.notifychat.streamer",
   "build": {
     "beforeDevCommand": "npm run dev:frontend",
@@ -19,11 +19,24 @@
         "height": 840,
         "minWidth": 900,
         "minHeight": 640,
-        "resizable": true
+        "resizable": true,
+        "theme": "Dark",
+        "backgroundColor": "#070b14"
       }
     ],
     "security": {
       "csp": null
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/CakeSweet/NotifyChat/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlGQTVEMjNFOEI2RTdEMTUKUldRVmZXNkxQdEtsbnl5NEVMUWY5R0VSMTN4Q3puMnBmL1ZUbkIxTFI2V1ZkdFZ2bGhWMU91UmsK",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {

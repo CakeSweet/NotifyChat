@@ -24,6 +24,17 @@ export interface AppTranslations {
     languageLabel: string;
     themes: Record<AppTheme, string>;
   };
+  updater: {
+    check: string;
+    checking: string;
+    available: (version: string) => string;
+    download: (version: string) => string;
+    downloading: (percent: number) => string;
+    installing: string;
+    upToDate: string;
+    error: string;
+    currentVersion: (version: string) => string;
+  };
   hud: {
     title: string;
     twitchDisconnected: string;
@@ -177,6 +188,17 @@ const EN_TRANSLATIONS: AppTranslations = {
       'dark-purple': 'Dark Purple',
       'dark-blue': 'Dark Blue',
     },
+  },
+  updater: {
+    check: 'Check for updates',
+    checking: 'Checking...',
+    available: (version) => `Update to v${version}`,
+    download: (version) => `Download v${version}`,
+    downloading: (percent) => `Downloading... ${percent}%`,
+    installing: 'Installing update...',
+    upToDate: 'Up to date',
+    error: 'Update check failed',
+    currentVersion: (version) => `Version ${version}`,
   },
   hud: {
     title: 'NotifyChat Alert HUD',
@@ -357,6 +379,17 @@ const PT_TRANSLATIONS: AppTranslations = {
       'dark-purple': 'Roxo Escuro',
       'dark-blue': 'Azul Escuro',
     },
+  },
+  updater: {
+    check: 'Verificar atualização',
+    checking: 'Verificando...',
+    available: (version) => `Atualizar para v${version}`,
+    download: (version) => `Baixar v${version}`,
+    downloading: (percent) => `Baixando... ${percent}%`,
+    installing: 'Instalando atualização...',
+    upToDate: 'Atualizado',
+    error: 'Falha ao verificar atualização',
+    currentVersion: (version) => `Versão ${version}`,
   },
   hud: {
     title: 'NotifyChat HUD de Alertas',

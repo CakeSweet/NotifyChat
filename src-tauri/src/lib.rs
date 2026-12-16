@@ -63,6 +63,7 @@ async fn open_alert_hud(app: AppHandle) -> Result<(), String> {
     .inner_size(480.0, 620.0)
     .min_inner_size(360.0, 320.0)
     .resizable(true)
+    .theme(Some(tauri::Theme::Dark))
     .build()
     .map_err(|e| e.to_string())?;
 
@@ -129,6 +130,9 @@ async fn hide_overlay_toast(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(ToastState {
             pending: Mutex::new(None),
         })

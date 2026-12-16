@@ -54,7 +54,7 @@ export function ChatFeedPanel({
   return (
     <section
       aria-labelledby="chat-feed-heading"
-      className="flex flex-col rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] overflow-hidden"
+      className="app-card flex flex-col rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] overflow-hidden"
     >
       {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--app-border)] px-5 py-4">

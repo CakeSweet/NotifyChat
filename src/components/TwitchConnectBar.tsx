@@ -55,7 +55,7 @@ export function TwitchConnectBar({
   return (
     <section
       aria-labelledby="twitch-connect-heading"
-      className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-5 py-4"
+      className="app-card rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-5 py-4"
     >
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="min-w-0">

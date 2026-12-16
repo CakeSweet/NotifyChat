@@ -86,7 +86,7 @@ export function SoundAlertPanel({
   return (
     <section
       aria-labelledby="sound-studio-heading"
-      className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 space-y-5"
+      className="app-card rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 space-y-5"
     >
       <div className="flex items-start justify-between gap-4">
         <div>

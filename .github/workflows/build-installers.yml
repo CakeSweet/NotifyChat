@@ -99,10 +99,28 @@ jobs:
           npx tsx --test src/shared/chatLogic.test.ts
           npx tsx --test src/shared/twitchIrc.test.ts
 
+      - name: Configure updater signing
+        id: updater
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          ARGS="${{ matrix.args }}"
+          if [ -n "$SIGNING_KEY" ]; then
+            echo '{"bundle":{"createUpdaterArtifacts":true}}' > tauri.updater.conf.json
+            ARGS="$ARGS --config tauri.updater.conf.json"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+
       - name: Compile installers and publish to GitHub Releases
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         with:
@@ -111,4 +129,5 @@ jobs:
           releaseBody: 'Direct installers for Windows (.exe), macOS (.dmg), and Linux (.AppImage / .deb).'
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          updaterJsonPreferNsis: true
+          args: ${{ steps.updater.outputs.args }}
