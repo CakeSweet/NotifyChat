@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default desktop capabilities for NotifyChat console and Alert HUD windows",
-  "windows": ["main", "alert-hud"],
+  "windows": ["main", "alert-hud", "alert-toast"],
   "permissions": [
     "core:default",
     "core:window:allow-show",

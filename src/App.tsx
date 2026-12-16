@@ -4,6 +4,7 @@ import { ChatFeedPanel } from './components/ChatFeedPanel';
 import { OverlayRenderer } from './components/OverlayRenderer';
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
+import { ToastOverlay } from './components/ToastOverlay';
 import { TwitchConnectBar } from './components/TwitchConnectBar';
 import { useCueChatClient } from './hooks/useCueChatClient';
 import {
@@ -25,7 +26,20 @@ function parseViewFromLocation(): AppView {
   return params.get('view') === 'overlay' ? 'overlay' : 'console';
 }
 
+function isToastViewFromLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('view') === 'toast';
+}
+
 export default function App() {
+  if (isToastViewFromLocation()) {
+    return <ToastOverlay />;
+  }
+  return <NotifyChatApp />;
+}
+
+function NotifyChatApp() {
   const [view, setView] = useState<AppView>(() => parseViewFromLocation());
   const [hudPinned, setHudPinned] = useState<boolean>(false);
   const isOverlayMode = view === 'overlay';

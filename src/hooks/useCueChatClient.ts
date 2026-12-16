@@ -26,7 +26,7 @@ import {
   createStandaloneController,
   type StandaloneController,
 } from '../utils/standaloneEngine';
-import { isTauriRuntime } from '../utils/tauriBridge';
+import { isTauriRuntime, showTauriOverlayToast } from '../utils/tauriBridge';
 
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting';
 export type RuntimeTransport = 'server' | 'standalone';
@@ -125,6 +125,18 @@ export function useCueChatClient(options?: {
     );
 
     if (
+      isTauriDesktop &&
+      viewRole === 'console' &&
+      currentSettings.overlay.showOnConsoleScreen
+    ) {
+      void showTauriOverlayToast({
+        alert,
+        config: currentSettings.overlay,
+        language: currentSettings.language,
+      });
+    }
+
+    if (
       playAudioRef.current &&
       currentSettings.desktopNotifications &&
       typeof window !== 'undefined' &&
@@ -157,7 +169,7 @@ export function useCueChatClient(options?: {
     } else {
       setLastAlertNotice(tr.alerts.alertShown(alert.author));
     }
-  }, []);
+  }, [isTauriDesktop, viewRole]);
 
   const applyServerEvent = useCallback(
     (payload: WsServerEvent) => {

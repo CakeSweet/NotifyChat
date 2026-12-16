@@ -46,6 +46,18 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
+      - name: Determine release tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Ensure Cargo.lock exists
         shell: bash
         run: |
@@ -87,36 +99,16 @@ jobs:
           npx tsx --test src/shared/chatLogic.test.ts
           npx tsx --test src/shared/twitchIrc.test.ts
 
-      - name: Compile Tauri installers (branch / manual build)
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-          NO_STRIP: 'true'
-        run: npx tauri build --ci ${{ matrix.args }}
-
-      - name: Compile Tauri installers (tagged release)
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Compile installers and publish to GitHub Releases
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'NotifyChat ${{ github.ref_name }}'
-          releaseBody: 'Desktop installers for Windows (.exe), macOS (.dmg), and Linux (.AppImage / .deb).'
+          tagName: ${{ steps.release.outputs.tag }}
+          releaseName: 'NotifyChat ${{ steps.release.outputs.tag }}'
+          releaseBody: 'Direct installers for Windows (.exe), macOS (.dmg), and Linux (.AppImage / .deb).'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
-
-      - name: Upload installer artifacts
-        uses: actions/upload-artifact@v5
-        with:
-          name: notifychat-installers-${{ matrix.label }}
-          path: |
-            src-tauri/target/**/release/bundle/**/*.exe
-            src-tauri/target/**/release/bundle/**/*.msi
-            src-tauri/target/**/release/bundle/**/*.dmg
-            src-tauri/target/**/release/bundle/**/*.AppImage
-            src-tauri/target/**/release/bundle/**/*.deb
-          if-no-files-found: warn

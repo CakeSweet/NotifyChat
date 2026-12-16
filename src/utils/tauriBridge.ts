@@ -1,3 +1,15 @@
+import type {
+  AppLanguage,
+  OverlayAlertItem,
+  OverlayConfig,
+} from '../shared/chatLogic';
+
+export interface OverlayToastPayload {
+  alert: OverlayAlertItem;
+  config: OverlayConfig;
+  language: AppLanguage;
+}
+
 export function isTauriRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   return '__TAURI_INTERNALS__' in window || '__TAURI__' in window;
@@ -19,6 +31,30 @@ export async function setTauriHudAlwaysOnTop(alwaysOnTop: boolean): Promise<bool
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('set_hud_always_on_top', { alwaysOnTop });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function showTauriOverlayToast(
+  payload: OverlayToastPayload
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('show_overlay_toast', { payload });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function hideTauriOverlayToast(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('hide_overlay_toast');
     return true;
   } catch {
     return false;
