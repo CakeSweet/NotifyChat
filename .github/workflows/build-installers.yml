@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - platform: ubuntu-22.04
-            args: '--bundles deb,appimage'
+            args: '--bundles deb,rpm,appimage'
             label: linux
           - platform: windows-latest
             args: '--bundles nsis'
@@ -86,6 +86,7 @@ jobs:
             librsvg2-dev \
             patchelf \
             libfuse2 \
+            rpm \
             xdg-utils
 
       - name: Install npm dependencies
@@ -126,7 +127,7 @@ jobs:
         with:
           tagName: ${{ steps.release.outputs.tag }}
           releaseName: 'NotifyChat ${{ steps.release.outputs.tag }}'
-          releaseBody: 'Direct installers for Windows (.exe), macOS (.dmg), and Linux (.AppImage / .deb).'
+          releaseBody: 'Direct installers for Windows (.exe), macOS (.dmg), and Linux (.deb / .rpm / .AppImage).'
           releaseDraft: false
           prerelease: false
           updaterJsonPreferNsis: true

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BellRing, Pin } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BellRing, Check, Pin, Trash2 } from 'lucide-react';
 import { ChatFeedPanel } from './components/ChatFeedPanel';
 import { OverlayRenderer } from './components/OverlayRenderer';
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
@@ -11,6 +11,7 @@ import { useCueChatClient } from './hooks/useCueChatClient';
 import {
   APP_LANGUAGES,
   APP_THEMES,
+  formatTimeLabel,
   type AppLanguage,
   type AppTheme,
   type AppView,
@@ -43,6 +44,7 @@ export default function App() {
 function NotifyChatApp() {
   const [view, setView] = useState<AppView>(() => parseViewFromLocation());
   const [hudPinned, setHudPinned] = useState<boolean>(false);
+  const hudListRef = useRef<HTMLDivElement | null>(null);
   const isOverlayMode = view === 'overlay';
 
   const {
@@ -115,14 +117,19 @@ function NotifyChatApp() {
     void setTauriHudAlwaysOnTop(next);
   }, [hudPinned]);
 
+  useEffect(() => {
+    if (!isOverlayMode || !hudListRef.current) return;
+    hudListRef.current.scrollTop = hudListRef.current.scrollHeight;
+  }, [isOverlayMode, messages.length]);
+
   if (isOverlayMode) {
     return (
       <main
         data-testid="standalone-overlay-root"
-        className="relative min-h-screen w-full overflow-hidden bg-[var(--app-bg)] text-slate-100 flex flex-col"
+        className="relative h-screen w-full overflow-hidden bg-[var(--app-bg)] text-slate-100 flex flex-col"
       >
-        <div className="z-40 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border)] bg-[var(--app-toolbar)] px-4 py-2.5">
-          <div className="flex items-center gap-3 text-xs">
+        <div className="z-40 shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border)] bg-[var(--app-toolbar)] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <span className="font-display font-semibold text-slate-100">
               {tr.hud.title}
             </span>
@@ -135,6 +142,13 @@ function NotifyChatApp() {
                 : twitchStatus.state === 'connecting'
                   ? tr.hud.connectingTo(twitchStatus.channel)
                   : tr.hud.twitchDisconnected}
+            </span>
+            <span className="text-slate-600" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-400 tabular-nums">
+              {messages.length}{' '}
+              {messages.length === 1 ? tr.feed.messageSingular : tr.feed.messagePlural}
             </span>
             <span className="text-slate-600" aria-hidden="true">
               ·
@@ -185,34 +199,133 @@ function NotifyChatApp() {
             >
               {tr.hud.testAlert}
             </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('console')}
-              className="rounded-md border border-[var(--app-border-strong)] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-400 hover:text-white whitespace-nowrap shrink-0"
-            >
-              {tr.hud.backToConsole}
-            </button>
+            {!isTauriDesktop && (
+              <button
+                type="button"
+                onClick={() => navigateToView('console')}
+                className="rounded-md border border-[var(--app-border-strong)] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-400 hover:text-white whitespace-nowrap shrink-0"
+              >
+                {tr.hud.backToConsole}
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="relative flex-1 flex items-center justify-center p-6">
-          {activeAlerts.length === 0 && (
-            <div className="max-w-sm text-center">
-              <p className="font-display text-base font-medium text-slate-200">
-                {twitchStatus.state === 'connected'
-                  ? tr.hud.listeningTo(twitchStatus.channel)
-                  : tr.hud.waitingForConnection}
-              </p>
-              <p className="mt-1 text-sm text-slate-400">
-                {tr.hud.waitingHint}
-              </p>
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          {messages.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="max-w-sm text-center">
+                <p className="font-display text-base font-medium text-slate-200">
+                  {twitchStatus.state === 'connected'
+                    ? tr.hud.listeningTo(twitchStatus.channel)
+                    : tr.hud.waitingForConnection}
+                </p>
+                <p className="mt-1 text-sm text-slate-400">
+                  {tr.hud.waitingHint}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={hudListRef}
+              data-testid="hud-chat-history"
+              className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--app-border)]"
+            >
+              {messages.map((msg) => {
+                const isPriority = msg.tier === 'priority';
+                const isUnread = !msg.read;
+                return (
+                  <div
+                    key={msg.id}
+                    data-testid="hud-message-row"
+                    data-unread={isUnread ? 'true' : 'false'}
+                    className="group flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--app-row-hover)]"
+                    style={
+                      isUnread
+                        ? { backgroundColor: 'var(--app-unread-bg)' }
+                        : undefined
+                    }
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-display text-sm font-semibold text-slate-100">
+                          {msg.author}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          {tr.feed.roles[msg.role]}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                          <span className="text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>{formatTimeLabel(msg.timestamp)}</span>
+                        </span>
+                        {isUnread && (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 whitespace-nowrap">
+                            <span className="text-slate-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span>{tr.feed.unreadBadge}</span>
+                          </span>
+                        )}
+                        {isPriority && (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--app-accent-text)] whitespace-nowrap">
+                            <span className="text-slate-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span>{tr.feed.priorityBadge}</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm leading-snug text-slate-200 break-words">
+                        {msg.text}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isUnread && (
+                        <button
+                          type="button"
+                          onClick={() => void markAsRead(msg.id)}
+                          aria-label={tr.feed.markReadAria(msg.author)}
+                          title={tr.feed.markReadTitle}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-emerald-400 hover:bg-[var(--app-inset)] hover:text-emerald-300 transition-colors"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void replayMessageAlert(msg.id)}
+                        aria-label={tr.feed.replayAria(msg.author)}
+                        title={tr.feed.replayTitle}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-[var(--app-inset)] hover:text-[var(--app-accent-text)] transition-colors"
+                      >
+                        <BellRing className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteMessage(msg.id)}
+                        aria-label={tr.feed.deleteAria(msg.author)}
+                        title={tr.feed.deleteTitle}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-[var(--app-inset)] hover:text-rose-400 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
-          <OverlayRenderer
-            alerts={activeAlerts}
-            config={settings.overlay}
-            language={settings.language}
-          />
+
+          {activeAlerts.length > 0 && (
+            <OverlayRenderer
+              alerts={activeAlerts}
+              config={settings.overlay}
+              language={settings.language}
+            />
+          )}
         </div>
       </main>
     );
@@ -406,12 +519,8 @@ function NotifyChatApp() {
           <div className="lg:col-span-5 space-y-6">
             <OverlayStudioPanel
               settings={settings}
-              activeAlerts={activeAlerts}
-              isTauriDesktop={isTauriDesktop}
               onUpdateOverlay={(patch) => updateSettings({ overlay: patch })}
               onUpdateSettings={updateSettings}
-              onTriggerTestAlert={() => triggerTestAlert('priority')}
-              onOpenAlertHud={handleOpenAlertHud}
             />
 
             <SoundAlertPanel
@@ -425,7 +534,7 @@ function NotifyChatApp() {
         </div>
       </main>
 
-      {settings.overlay.showOnConsoleScreen && activeAlerts.length > 0 && (
+      {!isTauriDesktop && settings.overlay.showOnConsoleScreen && activeAlerts.length > 0 && (
         <OverlayRenderer
           alerts={activeAlerts}
           config={settings.overlay}

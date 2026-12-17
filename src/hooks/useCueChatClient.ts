@@ -136,9 +136,15 @@ export function useCueChatClient(options?: {
       });
     }
 
+    const isWindowFocused =
+      typeof document !== 'undefined' &&
+      typeof document.hasFocus === 'function' &&
+      document.hasFocus();
+
     if (
       playAudioRef.current &&
       currentSettings.desktopNotifications &&
+      !isWindowFocused &&
       typeof window !== 'undefined' &&
       'Notification' in window &&
       Notification.permission === 'granted'

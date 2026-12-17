@@ -455,7 +455,7 @@ export function createStandaloneController(
       } else if (msg.kind === 'pong-presence') {
         knownPeers.add(msg.senderId);
         onServerEvent({ type: 'presence:count', connectedCount: knownPeers.size });
-        if (viewRole === 'overlay' && msg.twitchStatus.channel) {
+        if (viewRole === 'overlay') {
           onServerEvent({ type: 'twitch:status', status: msg.twitchStatus });
         }
       } else if (msg.kind === 'server-event') {
@@ -477,6 +477,21 @@ export function createStandaloneController(
       kind: 'ping-presence',
       senderId: instanceId,
     } satisfies StandaloneSyncEnvelope);
+  }
+
+  const handleStorageSync = (evt: StorageEvent) => {
+    if (evt.key !== STORAGE_KEY) return;
+    state = loadStandaloneState();
+    onServerEvent({
+      type: 'init',
+      messages: state.messages,
+      settings: state.settings,
+      connectedCount: knownPeers.size,
+      twitchStatus,
+    });
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorageSync);
   }
 
   // Only the primary console window opens the Twitch IRC connection
@@ -502,6 +517,9 @@ export function createStandaloneController(
     destroy: () => {
       if (viewRole === 'console') {
         disconnectTwitch(false);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', handleStorageSync);
       }
       channel?.close();
     },
