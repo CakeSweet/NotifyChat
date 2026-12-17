@@ -164,100 +164,81 @@ export function SoundAlertPanel({
             <label htmlFor="standard-sound-select" className="block text-xs font-medium text-slate-400 mb-1">
               {tr.soundStudio.standardSound}
             </label>
-            <select
-              id="standard-sound-select"
-              value={settings.selectedSoundId}
-              onChange={(e) => void onUpdateSettings({ selectedSoundId: e.target.value })}
-              className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
-            >
-              <optgroup label={tr.soundStudio.studioPresetsGroup}>
-                {SOUND_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.name}
-                  </option>
-                ))}
-              </optgroup>
-              {settings.customSounds.length > 0 && (
-                <optgroup label={tr.soundStudio.customSoundsGroup}>
-                  {settings.customSounds.map((sound) => (
-                    <option key={sound.id} value={sound.id}>
-                      {sound.name}
+            <div className="flex items-center gap-2">
+              <select
+                id="standard-sound-select"
+                value={settings.selectedSoundId}
+                onChange={(e) => void onUpdateSettings({ selectedSoundId: e.target.value })}
+                className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
+              >
+                <optgroup label={tr.soundStudio.studioPresetsGroup}>
+                  {SOUND_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
                     </option>
                   ))}
                 </optgroup>
-              )}
-            </select>
+                {settings.customSounds.length > 0 && (
+                  <optgroup label={tr.soundStudio.customSoundsGroup}>
+                    {settings.customSounds.map((sound) => (
+                      <option key={sound.id} value={sound.id}>
+                        {sound.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => void onPreviewSound(settings.selectedSoundId)}
+                aria-label={tr.soundStudio.previewPresetAria(tr.soundStudio.standardSound)}
+                title={tr.soundStudio.previewPresetAria(tr.soundStudio.standardSound)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] text-slate-300 hover:border-slate-500 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+              >
+                <Play className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <div>
             <label htmlFor="priority-sound-select" className="block text-xs font-medium text-slate-400 mb-1">
               {tr.soundStudio.prioritySound}
             </label>
-            <select
-              id="priority-sound-select"
-              value={settings.prioritySoundId}
-              onChange={(e) => void onUpdateSettings({ prioritySoundId: e.target.value })}
-              className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
-            >
-              <optgroup label={tr.soundStudio.studioPresetsGroup}>
-                {SOUND_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.name}
-                  </option>
-                ))}
-              </optgroup>
-              {settings.customSounds.length > 0 && (
-                <optgroup label={tr.soundStudio.customSoundsGroup}>
-                  {settings.customSounds.map((sound) => (
-                    <option key={sound.id} value={sound.id}>
-                      {sound.name}
+            <div className="flex items-center gap-2">
+              <select
+                id="priority-sound-select"
+                value={settings.prioritySoundId}
+                onChange={(e) => void onUpdateSettings({ prioritySoundId: e.target.value })}
+                className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 focus:border-[var(--app-accent-border)] focus:outline-none"
+              >
+                <optgroup label={tr.soundStudio.studioPresetsGroup}>
+                  {SOUND_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
                     </option>
                   ))}
                 </optgroup>
-              )}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Built-in Presets Quick Preview */}
-      <div className="space-y-2">
-        <span className="block text-xs font-medium text-slate-400">
-          {tr.soundStudio.studioPresetsTitle}
-        </span>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {SOUND_PRESETS.map((preset) => {
-            const isSelected = settings.selectedSoundId === preset.id;
-            return (
-              <div
-                key={preset.id}
-                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors ${
-                  isSelected
-                    ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)]'
-                    : 'border-[var(--app-border)] bg-[var(--app-inset)]'
-                }`}
+                {settings.customSounds.length > 0 && (
+                  <optgroup label={tr.soundStudio.customSoundsGroup}>
+                    {settings.customSounds.map((sound) => (
+                      <option key={sound.id} value={sound.id}>
+                        {sound.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => void onPreviewSound(settings.prioritySoundId)}
+                aria-label={tr.soundStudio.previewPresetAria(tr.soundStudio.prioritySound)}
+                title={tr.soundStudio.previewPresetAria(tr.soundStudio.prioritySound)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] text-slate-300 hover:border-slate-500 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
               >
-                <button
-                  type="button"
-                  onClick={() => void onUpdateSettings({ selectedSoundId: preset.id })}
-                  className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] rounded"
-                >
-                  <div className="text-xs font-medium text-slate-100 truncate">{preset.name}</div>
-                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {preset.durationLabel}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onPreviewSound(preset.id)}
-                  aria-label={tr.soundStudio.previewPresetAria(preset.name)}
-                  className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] text-slate-300 hover:border-slate-500 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            );
-          })}
+                <Play className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

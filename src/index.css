@@ -24,6 +24,8 @@
   --app-stage-radial: rgba(29, 78, 216, 0.38);
   --app-unread-bg: rgba(56, 189, 248, 0.08);
   --app-row-hover: rgba(30, 41, 59, 0.42);
+  --app-scroll-thumb: rgba(56, 189, 248, 0.56);
+  --app-scroll-thumb-hover: rgba(125, 211, 252, 0.85);
 }
 
 [data-app-theme="dark-purple"] {
@@ -43,6 +45,8 @@
   --app-stage-radial: rgba(109, 40, 217, 0.36);
   --app-unread-bg: rgba(167, 139, 250, 0.08);
   --app-row-hover: rgba(46, 31, 82, 0.42);
+  --app-scroll-thumb: rgba(167, 139, 250, 0.58);
+  --app-scroll-thumb-hover: rgba(196, 181, 253, 0.85);
 }
 
 [data-app-theme="dark-green"] {
@@ -62,6 +66,8 @@
   --app-stage-radial: rgba(5, 150, 105, 0.35);
   --app-unread-bg: rgba(52, 211, 153, 0.08);
   --app-row-hover: rgba(16, 48, 36, 0.48);
+  --app-scroll-thumb: rgba(52, 211, 153, 0.56);
+  --app-scroll-thumb-hover: rgba(110, 231, 183, 0.85);
 }
 
 .app-card {
@@ -86,6 +92,48 @@
   .font-display {
     font-family: var(--font-display);
   }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  html.is-scrolling,
+  html.is-scrolling * {
+    scrollbar-color: var(--app-scroll-thumb) transparent;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+  transition: background-color 180ms ease;
+}
+
+html.is-scrolling::-webkit-scrollbar-thumb,
+html.is-scrolling ::-webkit-scrollbar-thumb {
+  background-color: var(--app-scroll-thumb);
+}
+
+html.is-scrolling::-webkit-scrollbar-thumb:hover,
+html.is-scrolling ::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--app-scroll-thumb-hover);
 }
 
 @keyframes overlayEnter {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, Check, Pin, Trash2 } from 'lucide-react';
 import { ChatFeedPanel } from './components/ChatFeedPanel';
+import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { OverlayRenderer } from './components/OverlayRenderer';
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
@@ -20,6 +21,9 @@ import { getTranslations } from './shared/i18n';
 import {
   openTauriAlertHudWindow,
   setTauriHudAlwaysOnTop,
+  showTauriOverlayToast,
+  syncTauriTrayLanguage,
+  syncTauriWindowBackground,
 } from './utils/tauriBridge';
 
 function parseViewFromLocation(): AppView {
@@ -81,6 +85,11 @@ function NotifyChatApp() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   useEffect(() => {
     const themeMeta =
       APP_THEMES.find((t) => t.id === settings.appTheme) ?? APP_THEMES[2];
@@ -88,7 +97,146 @@ function NotifyChatApp() {
     document.documentElement.lang = settings.language;
     document.documentElement.style.background = themeMeta.bgHex;
     document.body.style.background = themeMeta.bgHex;
-  }, [settings.appTheme, settings.language]);
+    if (isTauriDesktop) {
+      void syncTauriWindowBackground(themeMeta.bgHex);
+      void syncTauriTrayLanguage(settings.language);
+    }
+  }, [settings.appTheme, settings.language, isTauriDesktop]);
+
+  useEffect(() => {
+    if (!isTauriDesktop || isOverlayMode) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const cleanup = await listen('notifychat://minimized-to-tray', () => {
+          const current = settingsRef.current;
+          const currentTr = getTranslations(current.language);
+          const now = Date.now();
+          void showTauriOverlayToast({
+            alert: {
+              id: 'tray-minimized-notice',
+              messageId: 'tray-minimized-notice',
+              author: currentTr.tray.noticeTitle,
+              text: currentTr.tray.noticeBody,
+              role: 'streamer',
+              tier: 'priority',
+              soundId: null,
+              createdAt: now,
+              expiresAt: now + 4500,
+              isTest: true,
+            },
+            config: {
+              ...current.overlay,
+              durationSeconds: 4.5,
+              showRoleLabel: false,
+              showTimestamp: false,
+            },
+            language: current.language,
+            appTheme: current.appTheme,
+          });
+        });
+        if (disposed) {
+          cleanup();
+        } else {
+          unlisten = cleanup;
+        }
+      } catch {
+        // Ignore outside Tauri runtime
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [isTauriDesktop, isOverlayMode]);
+
+  useEffect(() => {
+    let hideTimer: number | null = null;
+    let isPointerHoldingScrollbar = false;
+
+    const showScrollbar = () => {
+      document.documentElement.classList.add('is-scrolling');
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+      }
+      if (!isPointerHoldingScrollbar) {
+        hideTimer = window.setTimeout(() => {
+          document.documentElement.classList.remove('is-scrolling');
+          hideTimer = null;
+        }, 900);
+      }
+    };
+
+    const isNearScrollableEdge = (event: PointerEvent): boolean => {
+      if (window.innerWidth - event.clientX <= 16) {
+        return true;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        let el: HTMLElement | null = target;
+        while (el && el !== document.documentElement) {
+          if (el.scrollHeight > el.clientHeight + 1) {
+            const rect = el.getBoundingClientRect();
+            if (rect.right - event.clientX <= 16 && event.clientX <= rect.right + 2) {
+              return true;
+            }
+          }
+          el = el.parentElement;
+        }
+      }
+      return false;
+    };
+
+    const handleScrollOrWheel = () => {
+      showScrollbar();
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (isPointerHoldingScrollbar || isNearScrollableEdge(event)) {
+        showScrollbar();
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (isNearScrollableEdge(event)) {
+        isPointerHoldingScrollbar = true;
+        showScrollbar();
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (!isPointerHoldingScrollbar) return;
+      isPointerHoldingScrollbar = false;
+      showScrollbar();
+    };
+
+    window.addEventListener('scroll', handleScrollOrWheel, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('wheel', handleScrollOrWheel, { passive: true });
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp, { passive: true });
+    window.addEventListener('pointercancel', handlePointerUp, { passive: true });
+
+    return () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+      }
+      document.documentElement.classList.remove('is-scrolling');
+      window.removeEventListener('scroll', handleScrollOrWheel, true);
+      window.removeEventListener('wheel', handleScrollOrWheel);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, []);
 
   const navigateToView = useCallback((nextView: AppView) => {
     setView(nextView);
@@ -126,8 +274,16 @@ function NotifyChatApp() {
     return (
       <main
         data-testid="standalone-overlay-root"
-        className="relative h-screen w-full overflow-hidden bg-[var(--app-bg)] text-slate-100 flex flex-col"
+        className={`relative h-screen w-full overflow-hidden bg-[var(--app-bg)] text-slate-100 flex flex-col ${
+          isTauriDesktop ? 'ring-1 ring-inset ring-[var(--app-border)]' : ''
+        }`}
       >
+        {isTauriDesktop && (
+          <DesktopTitleBar
+            title={tr.hud.title}
+            language={settings.language}
+          />
+        )}
         <div className="z-40 shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border)] bg-[var(--app-toolbar)] px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <span className="font-display font-semibold text-slate-100">
@@ -332,7 +488,17 @@ function NotifyChatApp() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--app-bg)] text-slate-100">
+    <div
+      className={`min-h-screen bg-[var(--app-bg)] text-slate-100 ${
+        isTauriDesktop ? 'ring-1 ring-inset ring-[var(--app-border)]' : ''
+      }`}
+    >
+      {isTauriDesktop && (
+        <DesktopTitleBar
+          title="NotifyChat"
+          language={settings.language}
+        />
+      )}
       {/* Three-Zone Top Bar Contract */}
       <header className="border-b border-[var(--app-border)] bg-[var(--app-bg)]">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-3 sm:gap-8 px-3 sm:px-6 py-3">

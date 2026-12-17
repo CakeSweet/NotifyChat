@@ -1,9 +1,12 @@
 use std::io::Write;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Serialize)]
@@ -23,6 +26,38 @@ struct ReleaseUpdateProgress {
 
 struct ToastState {
     pending: Mutex<Option<serde_json::Value>>,
+}
+
+struct TrayState {
+    is_quitting: AtomicBool,
+    open_item: MenuItem<tauri::Wry>,
+    quit_item: MenuItem<tauri::Wry>,
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn set_tray_language(state: tauri::State<'_, TrayState>, language: String) -> Result<(), String> {
+    let (open_label, quit_label) = if language == "pt" {
+        ("Abrir NotifyChat", "Sair do NotifyChat")
+    } else {
+        ("Open NotifyChat", "Quit NotifyChat")
+    };
+    state
+        .open_item
+        .set_text(open_label)
+        .map_err(|e| e.to_string())?;
+    state
+        .quit_item
+        .set_text(quit_label)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -78,6 +113,7 @@ async fn open_alert_hud(app: AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html?view=overlay".into()),
     )
     .title("NotifyChat Alert HUD")
+    .decorations(false)
     .inner_size(480.0, 620.0)
     .min_inner_size(360.0, 320.0)
     .resizable(true)
@@ -268,6 +304,9 @@ async fn install_release_update(
             .spawn()
             .map_err(|e| e.to_string())?;
 
+        app.state::<TrayState>()
+            .is_quitting
+            .store(true, Ordering::SeqCst);
         app.exit(0);
         return Ok(());
     }
@@ -294,6 +333,9 @@ async fn install_release_update(
                 .spawn()
                 .map_err(|e| e.to_string())?;
 
+            app.state::<TrayState>()
+                .is_quitting
+                .store(true, Ordering::SeqCst);
             app.exit(0);
             return Ok(());
         }
@@ -310,6 +352,9 @@ async fn install_release_update(
                 .spawn()
                 .map_err(|e| e.to_string())?;
 
+            app.state::<TrayState>()
+                .is_quitting
+                .store(true, Ordering::SeqCst);
             app.exit(0);
             return Ok(());
         }
@@ -326,6 +371,9 @@ async fn install_release_update(
                 .spawn()
                 .map_err(|e| e.to_string())?;
 
+            app.state::<TrayState>()
+                .is_quitting
+                .store(true, Ordering::SeqCst);
             app.exit(0);
             return Ok(());
         }
@@ -342,7 +390,16 @@ async fn install_release_update(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
@@ -351,10 +408,71 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+
+            let open_item =
+                MenuItem::with_id(&handle, "open", "Open NotifyChat", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(&handle, "quit", "Quit NotifyChat", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(&handle, &[&open_item, &quit_item])?;
+
+            app.manage(TrayState {
+                is_quitting: AtomicBool::new(false),
+                open_item,
+                quit_item,
+            });
+
+            let mut tray_builder = TrayIconBuilder::with_id("notifychat-tray")
+                .menu(&tray_menu)
+                .tooltip("NotifyChat")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => show_main_window(app),
+                    "quit" => {
+                        app.state::<TrayState>()
+                            .is_quitting
+                            .store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        show_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+
+            tray_builder.build(app)?;
+
             if let Err(err) = create_toast_window(&handle) {
                 eprintln!("Failed to initialize alert toast window: {err}");
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    let state = app.state::<TrayState>();
+                    if !state.is_quitting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = app.emit("notifychat://minimized-to-tray", ());
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             open_alert_hud,
@@ -362,6 +480,7 @@ pub fn run() {
             show_overlay_toast,
             take_pending_toast,
             hide_overlay_toast,
+            set_tray_language,
             get_update_platform_info,
             install_release_update
         ])

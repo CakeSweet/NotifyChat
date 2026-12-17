@@ -24,6 +24,18 @@ export interface AppTranslations {
     languageLabel: string;
     themes: Record<AppTheme, string>;
   };
+  windowControls: {
+    minimize: string;
+    maximize: string;
+    restore: string;
+    close: string;
+  };
+  tray: {
+    openApp: string;
+    quitApp: string;
+    noticeTitle: string;
+    noticeBody: string;
+  };
   updater: {
     check: string;
     checking: string;
@@ -188,6 +200,19 @@ const EN_TRANSLATIONS: AppTranslations = {
       'dark-purple': 'Dark Purple',
       'dark-blue': 'Dark Blue',
     },
+  },
+  windowControls: {
+    minimize: 'Minimize window',
+    maximize: 'Maximize window',
+    restore: 'Restore window',
+    close: 'Close window',
+  },
+  tray: {
+    openApp: 'Open NotifyChat',
+    quitApp: 'Quit NotifyChat',
+    noticeTitle: 'NotifyChat moved to tray',
+    noticeBody:
+      'Chat alerts stay active in the background. Click the tray icon to reopen.',
   },
   updater: {
     check: 'Check for updates',
@@ -380,6 +405,19 @@ const PT_TRANSLATIONS: AppTranslations = {
       'dark-blue': 'Azul Escuro',
     },
   },
+  windowControls: {
+    minimize: 'Minimizar janela',
+    maximize: 'Maximizar janela',
+    restore: 'Restaurar janela',
+    close: 'Fechar janela',
+  },
+  tray: {
+    openApp: 'Abrir NotifyChat',
+    quitApp: 'Sair do NotifyChat',
+    noticeTitle: 'NotifyChat foi para a bandeja',
+    noticeBody:
+      'Os alertas continuam ativos em segundo plano. Clique no ícone da bandeja para reabrir.',
+  },
   updater: {
     check: 'Buscar atualização',
     checking: 'Verificando...',
@@ -435,7 +473,7 @@ const PT_TRANSLATIONS: AppTranslations = {
       count === 1 ? '· 1 não lida' : `· ${count} não lidas`,
     filters: {
       all: 'Todos',
-      viewer: 'Viewers',
+      viewer: 'Espectadores',
       subscriber: 'Inscritos',
       moderator: 'Mods',
       streamer: 'Streamer',
@@ -462,7 +500,7 @@ const PT_TRANSLATIONS: AppTranslations = {
     deleteAria: (author) => `Excluir mensagem de ${author}`,
     deleteTitle: 'Excluir mensagem',
     roles: {
-      viewer: 'Viewer',
+      viewer: 'Espectador',
       subscriber: 'Inscrito',
       moderator: 'Moderador',
       streamer: 'Streamer',

@@ -133,6 +133,7 @@ export function useCueChatClient(options?: {
         alert,
         config: currentSettings.overlay,
         language: currentSettings.language,
+        appTheme: currentSettings.appTheme,
       });
     }
 

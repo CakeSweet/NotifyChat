@@ -102,7 +102,8 @@ export type StandaloneSyncEnvelope =
   | { kind: 'server-event'; event: WsServerEvent; senderId: string }
   | { kind: 'client-command'; event: WsClientEvent; senderId: string }
   | { kind: 'ping-presence'; senderId: string }
-  | { kind: 'pong-presence'; senderId: string; twitchStatus: TwitchStatus };
+  | { kind: 'pong-presence'; senderId: string; twitchStatus: TwitchStatus }
+  | { kind: 'bye-presence'; senderId: string };
 
 export interface StandaloneController {
   getSnapshot: () => {
@@ -458,6 +459,10 @@ export function createStandaloneController(
         if (viewRole === 'overlay') {
           onServerEvent({ type: 'twitch:status', status: msg.twitchStatus });
         }
+      } else if (msg.kind === 'bye-presence') {
+        if (knownPeers.delete(msg.senderId)) {
+          onServerEvent({ type: 'presence:count', connectedCount: knownPeers.size });
+        }
       } else if (msg.kind === 'server-event') {
         state = loadStandaloneState();
         if (msg.event.type === 'twitch:status') {
@@ -490,8 +495,16 @@ export function createStandaloneController(
       twitchStatus,
     });
   };
+  const sendByePresence = () => {
+    channel?.postMessage({
+      kind: 'bye-presence',
+      senderId: instanceId,
+    } satisfies StandaloneSyncEnvelope);
+  };
+
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', handleStorageSync);
+    window.addEventListener('beforeunload', sendByePresence);
   }
 
   // Only the primary console window opens the Twitch IRC connection
@@ -518,8 +531,10 @@ export function createStandaloneController(
       if (viewRole === 'console') {
         disconnectTwitch(false);
       }
+      sendByePresence();
       if (typeof window !== 'undefined') {
         window.removeEventListener('storage', handleStorageSync);
+        window.removeEventListener('beforeunload', sendByePresence);
       }
       channel?.close();
     },

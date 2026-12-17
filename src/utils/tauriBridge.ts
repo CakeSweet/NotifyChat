@@ -1,5 +1,6 @@
 import type {
   AppLanguage,
+  AppTheme,
   OverlayAlertItem,
   OverlayConfig,
 } from '../shared/chatLogic';
@@ -8,6 +9,7 @@ export interface OverlayToastPayload {
   alert: OverlayAlertItem;
   config: OverlayConfig;
   language: AppLanguage;
+  appTheme?: AppTheme;
 }
 
 export function isTauriRuntime(): boolean {
@@ -58,5 +60,25 @@ export async function hideTauriOverlayToast(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function syncTauriWindowBackground(colorHex: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().setBackgroundColor(colorHex);
+  } catch {
+    // Ignore outside Tauri desktop runtime
+  }
+}
+
+export async function syncTauriTrayLanguage(language: AppLanguage): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_tray_language', { language });
+  } catch {
+    // Ignore outside Tauri desktop runtime
   }
 }

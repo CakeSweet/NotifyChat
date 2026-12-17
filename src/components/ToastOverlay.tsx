@@ -4,22 +4,23 @@ import {
   enqueueOverlayAlert,
   pruneExpiredAlerts,
   type AppLanguage,
+  type AppTheme,
   type OverlayAlertItem,
   type OverlayConfig,
 } from '../shared/chatLogic';
+import type { OverlayToastPayload } from '../utils/tauriBridge';
 import { OverlayRenderer } from './OverlayRenderer';
-
-export interface OverlayToastPayload {
-  alert: OverlayAlertItem;
-  config: OverlayConfig;
-  language: AppLanguage;
-}
 
 export function ToastOverlay() {
   const [alerts, setAlerts] = useState<OverlayAlertItem[]>([]);
   const [config, setConfig] = useState<OverlayConfig>(DEFAULT_SETTINGS.overlay);
   const [language, setLanguage] = useState<AppLanguage>(DEFAULT_SETTINGS.language);
+  const [appTheme, setAppTheme] = useState<AppTheme>(DEFAULT_SETTINGS.appTheme);
   const shownRef = useRef(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.appTheme = appTheme;
+  }, [appTheme]);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -41,6 +42,9 @@ export function ToastOverlay() {
       if (!payload || !payload.alert) return;
       const nextConfig = payload.config ?? DEFAULT_SETTINGS.overlay;
       const nextLanguage = payload.language ?? DEFAULT_SETTINGS.language;
+      const nextTheme = payload.appTheme ?? DEFAULT_SETTINGS.appTheme;
+      document.documentElement.dataset.appTheme = nextTheme;
+      setAppTheme(nextTheme);
       setConfig(nextConfig);
       setLanguage(nextLanguage);
       setAlerts((prev) =>
