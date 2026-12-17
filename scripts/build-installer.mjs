@@ -23,7 +23,7 @@ if (!hasCommand('rustc') || !hasCommand('cargo')) {
   console.error('\nError: Rust toolchain (rustc & cargo) is required to compile native Tauri installers.');
   console.error('Install Rust locally from https://rustup.rs/ and re-run:');
   console.error('  npm run build:installer\n');
-  console.error('Or push this repository to GitHub to compile Windows (.exe/.msi), macOS (.dmg), and Linux (.AppImage/.deb) installers automatically via GitHub Actions.');
+  console.error('Or push this repository to GitHub to compile Windows (.exe) and Linux (.deb/.rpm/.AppImage) installers automatically via GitHub Actions.');
   process.exit(1);
 }
 

@@ -1,7 +1,25 @@
+use std::io::Write;
+use std::process::Command;
 use std::sync::Mutex;
+use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdatePlatformInfo {
+    os: &'static str,
+    arch: &'static str,
+    package_kind: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseUpdateProgress {
+    stage: &'static str,
+    percent: u8,
+}
 
 struct ToastState {
     pending: Mutex<Option<serde_json::Value>>,
@@ -127,6 +145,201 @@ async fn hide_overlay_toast(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn get_update_platform_info() -> UpdatePlatformInfo {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "other"
+    };
+
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+
+    let package_kind = if cfg!(target_os = "windows") {
+        "exe"
+    } else if cfg!(target_os = "linux") {
+        if std::env::var_os("APPIMAGE").is_some() {
+            "appimage"
+        } else if std::path::Path::new("/etc/debian_version").exists() {
+            "deb"
+        } else if std::path::Path::new("/etc/redhat-release").exists()
+            || std::path::Path::new("/etc/fedora-release").exists()
+        {
+            "rpm"
+        } else {
+            "appimage"
+        }
+    } else {
+        "unknown"
+    };
+
+    UpdatePlatformInfo {
+        os,
+        arch,
+        package_kind,
+    }
+}
+
+#[tauri::command]
+async fn install_release_update(
+    app: AppHandle,
+    url: String,
+    file_name: String,
+) -> Result<(), String> {
+    if !url.starts_with("https://github.com/CakeSweet/NotifyChat/releases/download/") {
+        return Err("Untrusted update download URL".to_string());
+    }
+
+    let safe_name = std::path::Path::new(&file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains(".."))
+        .ok_or_else(|| "Invalid installer filename".to_string())?
+        .to_string();
+
+    let temp_path = std::env::temp_dir().join(format!("notifychat-update-{}", safe_name));
+
+    let client = reqwest::Client::builder()
+        .user_agent("NotifyChat-Updater/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut response = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+
+    let total = response.content_length().unwrap_or(0);
+    let mut downloaded: u64 = 0;
+
+    {
+        let mut file = std::fs::File::create(&temp_path).map_err(|e| e.to_string())?;
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            downloaded += chunk.len() as u64;
+            let percent = if total > 0 {
+                ((downloaded.saturating_mul(100) / total).min(99)) as u8
+            } else {
+                0
+            };
+            let _ = app.emit(
+                "release-update-progress",
+                ReleaseUpdateProgress {
+                    stage: "downloading",
+                    percent,
+                },
+            );
+        }
+        file.flush().map_err(|e| e.to_string())?;
+    }
+
+    let _ = app.emit(
+        "release-update-progress",
+        ReleaseUpdateProgress {
+            stage: "installing",
+            percent: 100,
+        },
+    );
+
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:NOTIFYCHAT_INSTALLER -ArgumentList '/S' -Wait; if (Test-Path $env:NOTIFYCHAT_EXE) { Start-Process -FilePath $env:NOTIFYCHAT_EXE }",
+            ])
+            .env("NOTIFYCHAT_INSTALLER", &temp_path)
+            .env("NOTIFYCHAT_EXE", &current_exe)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+
+        app.exit(0);
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Some(appimage_path) = std::env::var_os("APPIMAGE") {
+            let mut perms = std::fs::metadata(&temp_path)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&temp_path, perms).map_err(|e| e.to_string())?;
+
+            Command::new("sh")
+                .args([
+                    "-c",
+                    "sleep 1; cp -f \"$1\" \"$2\" && chmod +x \"$2\" && nohup \"$2\" >/dev/null 2>&1 &",
+                    "_",
+                ])
+                .arg(&temp_path)
+                .arg(&appimage_path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+
+            app.exit(0);
+            return Ok(());
+        }
+
+        if safe_name.ends_with(".deb") {
+            Command::new("sh")
+                .args([
+                    "-c",
+                    "sleep 1; pkexec sh -c 'dpkg -i \"$1\" || apt-get install -f -y' _ \"$1\" && nohup \"$2\" >/dev/null 2>&1 &",
+                    "_",
+                ])
+                .arg(&temp_path)
+                .arg(&current_exe)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+
+            app.exit(0);
+            return Ok(());
+        }
+
+        if safe_name.ends_with(".rpm") {
+            Command::new("sh")
+                .args([
+                    "-c",
+                    "sleep 1; pkexec rpm -Uvh --replacepkgs \"$1\" && nohup \"$2\" >/dev/null 2>&1 &",
+                    "_",
+                ])
+                .arg(&temp_path)
+                .arg(&current_exe)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+
+            app.exit(0);
+            return Ok(());
+        }
+
+        return Err("Unsupported Linux installer package".to_string());
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (temp_path, current_exe);
+        Err("Auto-update is only supported on Windows and Linux".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -148,7 +361,9 @@ pub fn run() {
             set_hud_always_on_top,
             show_overlay_toast,
             take_pending_toast,
-            hide_overlay_toast
+            hide_overlay_toast,
+            get_update_platform_info,
+            install_release_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running NotifyChat desktop application");

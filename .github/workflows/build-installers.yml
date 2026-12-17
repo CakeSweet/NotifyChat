@@ -24,9 +24,6 @@ jobs:
           - platform: windows-latest
             args: '--bundles nsis'
             label: windows
-          - platform: macos-latest
-            args: '--bundles dmg,app --target universal-apple-darwin'
-            label: macos-universal
 
     runs-on: ${{ matrix.platform }}
 
@@ -41,10 +38,6 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Add macOS universal Rust targets
-        if: matrix.platform == 'macos-latest'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Determine release tag
         id: release
@@ -127,7 +120,7 @@ jobs:
         with:
           tagName: ${{ steps.release.outputs.tag }}
           releaseName: 'NotifyChat ${{ steps.release.outputs.tag }}'
-          releaseBody: 'Direct installers for Windows (.exe), macOS (.dmg), and Linux (.deb / .rpm / .AppImage).'
+          releaseBody: 'Direct installers for Windows (.exe) and Linux (.deb / .rpm / .AppImage).'
           releaseDraft: false
           prerelease: false
           updaterJsonPreferNsis: true

@@ -130,10 +130,13 @@ export function OverlayStudioPanel({
       {/* Overlay Layout & Appearance Controls */}
       <div className="space-y-4 border-t border-[var(--app-border)] pt-4">
         <div>
-          <span className="block text-xs font-medium text-slate-400 mb-1.5">
+          <span className="block text-xs font-medium text-slate-400 mb-2">
             {tr.overlayStudio.cornerPosition}
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div
+            data-testid="corner-position-grid"
+            className="mx-auto max-w-[300px] rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] p-2 grid grid-cols-2 gap-2"
+          >
             {POSITION_VALUES.map((pos) => {
               const active = settings.overlay.position === pos;
               return (
@@ -141,10 +144,10 @@ export function OverlayStudioPanel({
                   key={pos}
                   type="button"
                   onClick={() => void onUpdateOverlay({ position: pos })}
-                  className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex items-center justify-center rounded-md border px-3 py-3 text-center text-xs font-medium transition-colors ${
                     active
                       ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
-                      : 'border-[var(--app-border)] bg-[var(--app-inset)] text-slate-400 hover:text-slate-200'
+                      : 'border-[var(--app-border)] bg-[var(--app-surface)] text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {tr.overlayStudio.positions[pos]}

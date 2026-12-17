@@ -7,10 +7,28 @@ import { getTranslations } from '../shared/i18n';
 const RELEASES_API_URL =
   'https://api.github.com/repos/CakeSweet/NotifyChat/releases/latest';
 
+interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface UpdatePlatformInfo {
+  os: 'windows' | 'linux' | 'other';
+  arch: 'x64' | 'arm64';
+  packageKind: 'exe' | 'appimage' | 'deb' | 'rpm' | 'unknown';
+}
+
 type UpdateState =
   | { kind: 'idle' }
   | { kind: 'checking' }
-  | { kind: 'available'; version: string; mode: 'auto' | 'manual'; url?: string }
+  | {
+      kind: 'available';
+      version: string;
+      mode: 'auto-tauri' | 'auto-asset' | 'manual';
+      assetUrl?: string;
+      assetName?: string;
+      url?: string;
+    }
   | { kind: 'downloading'; percent: number }
   | { kind: 'installing' }
   | { kind: 'upToDate' }
@@ -63,6 +81,45 @@ async function openExternal(url: string): Promise<void> {
   }
 }
 
+function selectReleaseAsset(
+  assets: GitHubReleaseAsset[],
+  info: UpdatePlatformInfo | null
+): { url: string; name: string } | null {
+  const valid = assets.filter(
+    (a): a is { name: string; browser_download_url: string } =>
+      typeof a.name === 'string' &&
+      typeof a.browser_download_url === 'string' &&
+      a.browser_download_url.startsWith('https://github.com/CakeSweet/NotifyChat/releases/download/')
+  );
+
+  if (valid.length === 0 || !info) return null;
+
+  if (info.os === 'windows') {
+    const nsis = valid.find((a) => a.name.toLowerCase().endsWith('-setup.exe'));
+    const anyExe = valid.find((a) => a.name.toLowerCase().endsWith('.exe'));
+    const match = nsis ?? anyExe;
+    return match ? { url: match.browser_download_url, name: match.name } : null;
+  }
+
+  if (info.os === 'linux') {
+    const order: string[] =
+      info.packageKind === 'deb'
+        ? ['.deb', '.appimage', '.rpm']
+        : info.packageKind === 'rpm'
+          ? ['.rpm', '.appimage', '.deb']
+          : ['.appimage', '.deb', '.rpm'];
+
+    for (const ext of order) {
+      const match = valid.find((a) => a.name.toLowerCase().endsWith(ext));
+      if (match) {
+        return { url: match.browser_download_url, name: match.name };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function UpdateButton({ language, enabled }: UpdateButtonProps) {
   const tr = getTranslations(language);
   const [state, setState] = useState<UpdateState>({ kind: 'idle' });
@@ -105,7 +162,7 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
       clearIdleTimer();
       setState({ kind: 'checking' });
 
-      // Primary path: native Tauri updater (requires signed release artifacts).
+      // Primary path: native Tauri updater (when latest.json + signature exist).
       try {
         await updateRef.current?.close();
         updateRef.current = null;
@@ -120,15 +177,14 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
 
         if (update) {
           updateRef.current = update;
-          setState({ kind: 'available', version: update.version, mode: 'auto' });
+          setState({ kind: 'available', version: update.version, mode: 'auto-tauri' });
           return;
         }
       } catch (error) {
-        console.warn('Native updater check unavailable', error);
+        console.warn('Native updater manifest unavailable, checking release assets', error);
       }
 
-      // Fallback path: compare against the latest GitHub release so the button
-      // still works before signed update manifests are published.
+      // Automatic in-app installer fallback via GitHub Releases API.
       try {
         const response = await fetch(RELEASES_API_URL, {
           headers: { Accept: 'application/vnd.github+json' },
@@ -137,17 +193,38 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
           const release = (await response.json()) as {
             tag_name?: string;
             html_url?: string;
+            assets?: GitHubReleaseAsset[];
           };
           const latest = String(release.tag_name ?? '').replace(/^v/i, '');
           const current = await getCurrentVersion();
           if (latest && isNewerVersion(latest, current)) {
+            let platformInfo: UpdatePlatformInfo | null = null;
+            try {
+              const { invoke } = await import('@tauri-apps/api/core');
+              platformInfo = await invoke<UpdatePlatformInfo>('get_update_platform_info');
+            } catch {
+              platformInfo = null;
+            }
+
+            const asset = selectReleaseAsset(release.assets ?? [], platformInfo);
             if (mountedRef.current) {
-              setState({
-                kind: 'available',
-                version: latest,
-                mode: 'manual',
-                url: release.html_url,
-              });
+              if (asset) {
+                setState({
+                  kind: 'available',
+                  version: latest,
+                  mode: 'auto-asset',
+                  assetUrl: asset.url,
+                  assetName: asset.name,
+                  url: release.html_url,
+                });
+              } else {
+                setState({
+                  kind: 'available',
+                  version: latest,
+                  mode: 'manual',
+                  url: release.html_url,
+                });
+              }
             }
             return;
           }
@@ -180,7 +257,7 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
     return () => window.clearTimeout(timer);
   }, [enabled, checkForUpdate]);
 
-  const installUpdate = useCallback(async () => {
+  const installTauriUpdate = useCallback(async () => {
     const update = updateRef.current;
     if (!update) {
       void checkForUpdate(true);
@@ -215,6 +292,39 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
     }
   }, [checkForUpdate]);
 
+  const installAssetUpdate = useCallback(async (assetUrl: string, assetName: string) => {
+    setState({ kind: 'downloading', percent: 0 });
+    let unlisten: (() => void) | null = null;
+    try {
+      const [{ listen }, { invoke }] = await Promise.all([
+        import('@tauri-apps/api/event'),
+        import('@tauri-apps/api/core'),
+      ]);
+
+      unlisten = await listen<{ stage: 'downloading' | 'installing'; percent: number }>(
+        'release-update-progress',
+        (event) => {
+          if (!mountedRef.current) return;
+          if (event.payload.stage === 'installing') {
+            setState({ kind: 'installing' });
+          } else {
+            setState({ kind: 'downloading', percent: event.payload.percent });
+          }
+        }
+      );
+
+      await invoke('install_release_update', {
+        url: assetUrl,
+        fileName: assetName,
+      });
+    } catch (error) {
+      console.error('Automatic release update failed', error);
+      if (mountedRef.current) setState({ kind: 'error' });
+    } finally {
+      unlisten?.();
+    }
+  }, []);
+
   if (!enabled) return null;
 
   const busy =
@@ -226,9 +336,9 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
   if (state.kind === 'checking') label = tr.updater.checking;
   else if (state.kind === 'available') {
     label =
-      state.mode === 'auto'
-        ? tr.updater.available(state.version)
-        : tr.updater.download(state.version);
+      state.mode === 'manual'
+        ? tr.updater.download(state.version)
+        : tr.updater.available(state.version);
   } else if (state.kind === 'downloading') label = tr.updater.downloading(state.percent);
   else if (state.kind === 'installing') label = tr.updater.installing;
   else if (state.kind === 'upToDate') label = tr.updater.upToDate;
@@ -240,9 +350,9 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
       : state.kind === 'error'
         ? AlertCircle
         : state.kind === 'available'
-          ? state.mode === 'auto'
-            ? Download
-            : ExternalLink
+          ? state.mode === 'manual'
+            ? ExternalLink
+            : Download
           : RefreshCw;
 
   const tone =
@@ -265,8 +375,10 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
         type="button"
         onClick={() => {
           if (state.kind === 'available') {
-            if (state.mode === 'auto') {
-              void installUpdate();
+            if (state.mode === 'auto-tauri') {
+              void installTauriUpdate();
+            } else if (state.mode === 'auto-asset' && state.assetUrl && state.assetName) {
+              void installAssetUpdate(state.assetUrl, state.assetName);
             } else if (state.url) {
               void openExternal(state.url);
             }
