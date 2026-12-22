@@ -331,6 +331,8 @@ export function pruneExpiredAlerts(queue: OverlayAlertItem[], now: number): Over
   return queue.filter((item) => item.expiresAt > now);
 }
 
+export type ChatSortOrder = 'newest' | 'oldest';
+
 export function filterMessages(
   messages: ChatMessage[],
   query: string,
@@ -349,6 +351,16 @@ export function filterMessages(
       msg.text.toLowerCase().includes(normalizedQuery)
     );
   });
+}
+
+export function orderMessages(
+  messages: ChatMessage[],
+  order: ChatSortOrder
+): ChatMessage[] {
+  if (order === 'newest') {
+    return [...messages].reverse();
+  }
+  return messages;
 }
 
 export function mergeAlertSettings(

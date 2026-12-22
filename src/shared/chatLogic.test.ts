@@ -7,6 +7,7 @@ import {
   filterMessages,
   markMessagesRead,
   mergeAlertSettings,
+  orderMessages,
   pruneExpiredAlerts,
   resolveSoundSelection,
   shouldTriggerAlert,
@@ -197,4 +198,42 @@ test('filterMessages and mergeAlertSettings behave deterministically', () => {
   });
   assert.equal(invalidThemeMerged.appTheme, 'dark-purple');
   assert.equal(invalidThemeMerged.language, 'pt');
+});
+
+test('orderMessages orders newest-first without mutating source array', () => {
+  const messages: ChatMessage[] = [
+    {
+      id: 'old',
+      author: 'A',
+      text: 'first',
+      role: 'viewer',
+      tier: 'standard',
+      timestamp: 1000,
+      soundIdUsed: null,
+      read: true,
+    },
+    {
+      id: 'new',
+      author: 'B',
+      text: 'latest',
+      role: 'subscriber',
+      tier: 'priority',
+      timestamp: 2000,
+      soundIdUsed: null,
+      read: false,
+    },
+  ];
+
+  assert.deepEqual(
+    orderMessages(messages, 'newest').map((m) => m.id),
+    ['new', 'old']
+  );
+  assert.deepEqual(
+    orderMessages(messages, 'oldest').map((m) => m.id),
+    ['old', 'new']
+  );
+  assert.deepEqual(
+    messages.map((m) => m.id),
+    ['old', 'new']
+  );
 });

@@ -265,9 +265,16 @@ function NotifyChatApp() {
     void setTauriHudAlwaysOnTop(next);
   }, [hudPinned]);
 
+  const prevHudCountRef = useRef(0);
   useEffect(() => {
-    if (!isOverlayMode || !hudListRef.current) return;
-    hudListRef.current.scrollTop = hudListRef.current.scrollHeight;
+    const el = hudListRef.current;
+    const prevCount = prevHudCountRef.current;
+    prevHudCountRef.current = messages.length;
+    if (!isOverlayMode || !el || messages.length <= prevCount) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (prevCount === 0 || distanceFromBottom < 120) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [isOverlayMode, messages.length]);
 
   if (isOverlayMode) {
@@ -658,7 +665,7 @@ function NotifyChatApp() {
         </div>
       </div>
 
-      <main className="mx-auto max-w-[1360px] px-4 sm:px-6 py-6 space-y-6">
+      <main className="mx-auto max-w-[1360px] px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
         <TwitchConnectBar
           twitchStatus={twitchStatus}
           language={settings.language}
@@ -666,8 +673,8 @@ function NotifyChatApp() {
           onDisconnect={disconnectTwitch}
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className={`lg:col-span-7 ${isTauriDesktop ? 'lg:sticky lg:top-12' : 'lg:sticky lg:top-4'}`}>
             <ChatFeedPanel
               messages={messages}
               unreadCount={unreadCount}

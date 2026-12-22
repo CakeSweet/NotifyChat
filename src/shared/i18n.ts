@@ -105,6 +105,10 @@ export interface AppTranslations {
     replayTitle: string;
     deleteAria: (author: string) => string;
     deleteTitle: string;
+    sortNewest: string;
+    sortOldest: string;
+    sortToggleAria: string;
+    jumpToLatest: string;
     roles: Record<ChatRole, string>;
   };
   overlayStudio: {
@@ -294,6 +298,10 @@ const EN_TRANSLATIONS: AppTranslations = {
     replayTitle: 'Replay Alert Sound & Popup',
     deleteAria: (author) => `Delete message from ${author}`,
     deleteTitle: 'Delete message',
+    sortNewest: 'Newest',
+    sortOldest: 'Oldest',
+    sortToggleAria: 'Toggle message order between newest and oldest',
+    jumpToLatest: 'Latest messages',
     roles: {
       viewer: 'Viewer',
       subscriber: 'Subscriber',
@@ -499,6 +507,10 @@ const PT_TRANSLATIONS: AppTranslations = {
     replayTitle: 'Repetir Som e Popup do Alerta',
     deleteAria: (author) => `Excluir mensagem de ${author}`,
     deleteTitle: 'Excluir mensagem',
+    sortNewest: 'Recentes',
+    sortOldest: 'Antigas',
+    sortToggleAria: 'Alternar ordem das mensagens entre mais recentes e mais antigas',
+    jumpToLatest: 'Ver recentes',
     roles: {
       viewer: 'Espectador',
       subscriber: 'Inscrito',
