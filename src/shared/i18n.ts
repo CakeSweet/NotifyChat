@@ -99,6 +99,7 @@ export interface AppTranslations {
     sendTestAlert: string;
     unreadBadge: string;
     priorityBadge: string;
+    bitsBadge: (count: number) => string;
     markReadAria: (author: string) => string;
     markReadTitle: string;
     replayAria: (author: string) => string;
@@ -292,6 +293,7 @@ const EN_TRANSLATIONS: AppTranslations = {
     sendTestAlert: 'Send Test Alert',
     unreadBadge: 'Unread',
     priorityBadge: 'Priority',
+    bitsBadge: (count) => `${count.toLocaleString('en-US')} bits`,
     markReadAria: (author) => `Mark message from ${author} as read`,
     markReadTitle: 'Mark as read',
     replayAria: (author) => `Replay alert for ${author}`,
@@ -501,6 +503,7 @@ const PT_TRANSLATIONS: AppTranslations = {
     sendTestAlert: 'Testar Alerta',
     unreadBadge: 'Não lida',
     priorityBadge: 'Prioridade',
+    bitsBadge: (count) => `${count.toLocaleString('pt-BR')} bits`,
     markReadAria: (author) => `Marcar mensagem de ${author} como lida`,
     markReadTitle: 'Marcar como lida',
     replayAria: (author) => `Repetir alerta para ${author}`,

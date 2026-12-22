@@ -7,8 +7,9 @@ import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
 import { ToastOverlay } from './components/ToastOverlay';
 import { TwitchConnectBar } from './components/TwitchConnectBar';
+import { RichChatText, BitsBadge } from './components/RichChatText';
 import { UpdateButton } from './components/UpdateButton';
-import { useCueChatClient } from './hooks/useCueChatClient';
+import { useNotifyChatClient } from './hooks/useNotifyChatClient';
 import {
   APP_LANGUAGES,
   APP_THEMES,
@@ -73,7 +74,7 @@ function NotifyChatApp() {
     triggerTestAlert,
     replayMessageAlert,
     updateSettings,
-  } = useCueChatClient({ playAudio: true, view });
+  } = useNotifyChatClient({ playAudio: true, view });
 
   const tr = getTranslations(settings.language);
 
@@ -402,7 +403,7 @@ function NotifyChatApp() {
                     key={msg.id}
                     data-testid="hud-message-row"
                     data-unread={isUnread ? 'true' : 'false'}
-                    className="group flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--app-row-hover)]"
+                    className="chat-row-opt group flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--app-row-hover)]"
                     style={
                       isUnread
                         ? { backgroundColor: 'var(--app-unread-bg)' }
@@ -439,9 +440,25 @@ function NotifyChatApp() {
                             <span>{tr.feed.priorityBadge}</span>
                           </span>
                         )}
+                        {(msg.bits ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <span className="text-slate-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <BitsBadge
+                              bits={msg.bits!}
+                              label={tr.feed.bitsBadge(msg.bits!)}
+                            />
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-sm leading-snug text-slate-200 break-words">
-                        {msg.text}
+                        <RichChatText
+                          text={msg.text}
+                          emotes={msg.emotes}
+                          bits={msg.bits}
+                          emoteSize={22}
+                        />
                       </p>
                     </div>
 

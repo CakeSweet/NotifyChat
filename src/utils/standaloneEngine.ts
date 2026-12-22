@@ -23,6 +23,7 @@ import {
   type TwitchStatus,
 } from '../shared/twitchIrc';
 import { getTranslations } from '../shared/i18n';
+import type { TwitchEmoteSpan } from '../shared/twitchEmotes';
 
 const STORAGE_KEY = 'notifychat.standalone.v1';
 const CHANNEL_NAME = 'notifychat-standalone-sync';
@@ -191,7 +192,9 @@ export function createStandaloneController(
     authorRaw: string,
     textRaw: string,
     role: ChatRole,
-    tier: AlertTier
+    tier: AlertTier,
+    emotes?: TwitchEmoteSpan[],
+    bits?: number
   ) => {
     const validation = validateChatMessageInput(authorRaw, textRaw);
     if (!validation.valid) return;
@@ -214,6 +217,12 @@ export function createStandaloneController(
       soundIdUsed: alertDecision.soundId,
       read: false,
     };
+    if (emotes && emotes.length > 0) {
+      message.emotes = emotes;
+    }
+    if (bits && bits > 0) {
+      message.bits = bits;
+    }
 
     state.messages = [...state.messages, message].slice(-200);
     let alert: OverlayAlertItem | null = null;
@@ -230,6 +239,12 @@ export function createStandaloneController(
         createdAt: now,
         expiresAt: now + state.settings.overlay.durationSeconds * 1000,
       };
+      if (message.emotes) {
+        alert.emotes = message.emotes;
+      }
+      if (message.bits) {
+        alert.bits = message.bits;
+      }
     }
 
     saveStandaloneState(state);
@@ -319,7 +334,9 @@ export function createStandaloneController(
             parsed.displayName,
             parsed.text,
             parsed.role,
-            parsed.isHighlighted ? 'priority' : 'standard'
+            parsed.isHighlighted ? 'priority' : 'standard',
+            parsed.emotes,
+            parsed.bits
           );
         }
       }
@@ -426,6 +443,12 @@ export function createStandaloneController(
       createdAt: now,
       expiresAt: now + state.settings.overlay.durationSeconds * 1000,
     };
+    if (found.emotes && found.emotes.length > 0) {
+      alert.emotes = found.emotes;
+    }
+    if (found.bits && found.bits > 0) {
+      alert.bits = found.bits;
+    }
 
     emitLocalAndPeers({ type: 'alert:triggered', alert });
   };

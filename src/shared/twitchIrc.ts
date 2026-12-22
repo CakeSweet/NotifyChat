@@ -1,4 +1,9 @@
 import type { ChatRole } from './chatLogic.ts';
+import {
+  parseTwitchEmotesTag,
+  sanitizeBits,
+  type TwitchEmoteSpan,
+} from './twitchEmotes.ts';
 
 export type TwitchConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -20,6 +25,8 @@ export type ParsedTwitchIrcLine =
       role: ChatRole;
       isHighlighted: boolean;
       color: string | null;
+      emotes?: TwitchEmoteSpan[];
+      bits?: number;
     }
   | { type: 'notice'; msgId: string | null; text: string }
   | { type: 'other' };
@@ -139,9 +146,10 @@ export function parseTwitchIrcLine(rawLine: string): ParsedTwitchIrcLine {
     const username = prefix.split('!')[0] || 'chatter';
     const displayName = tags['display-name']?.trim() || username;
     const role = resolveRoleFromBadges(tags['badges']);
+    const bits = sanitizeBits(tags['bits']);
+    const emotes = parseTwitchEmotesTag(tags['emotes']);
     const isHighlighted =
-      tags['msg-id'] === 'highlighted-message' ||
-      Boolean(tags['bits'] && Number(tags['bits']) > 0);
+      tags['msg-id'] === 'highlighted-message' || bits > 0;
     const color = tags['color'] && tags['color'].startsWith('#') ? tags['color'] : null;
 
     // Handle /me ACTION messages cleanly
@@ -150,7 +158,7 @@ export function parseTwitchIrcLine(rawLine: string): ParsedTwitchIrcLine {
       text = text.slice(8, -1);
     }
 
-    return {
+    const parsed: ParsedTwitchIrcLine = {
       type: 'privmsg',
       channel,
       username,
@@ -160,6 +168,13 @@ export function parseTwitchIrcLine(rawLine: string): ParsedTwitchIrcLine {
       isHighlighted,
       color,
     };
+    if (emotes.length > 0) {
+      parsed.emotes = emotes;
+    }
+    if (bits > 0) {
+      parsed.bits = bits;
+    }
+    return parsed;
   }
 
   return { type: 'other' };

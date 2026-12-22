@@ -64,6 +64,8 @@ export interface ChatMessage {
   timestamp: number;
   soundIdUsed: string | null;
   read: boolean;
+  emotes?: import('./twitchEmotes.ts').TwitchEmoteSpan[];
+  bits?: number;
 }
 
 export interface OverlayAlertItem {
@@ -77,6 +79,8 @@ export interface OverlayAlertItem {
   createdAt: number;
   expiresAt: number;
   isTest?: boolean;
+  emotes?: import('./twitchEmotes.ts').TwitchEmoteSpan[];
+  bits?: number;
 }
 
 export type WsServerEvent =

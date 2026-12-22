@@ -28,6 +28,11 @@ import {
   type TwitchStatus,
 } from './src/shared/twitchIrc.ts';
 import { getTranslations } from './src/shared/i18n.ts';
+import {
+  sanitizeBits,
+  sanitizeEmoteSpans,
+  type TwitchEmoteSpan,
+} from './src/shared/twitchEmotes.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -157,7 +162,9 @@ async function startServer(): Promise<void> {
     authorRaw: string,
     textRaw: string,
     roleRaw?: unknown,
-    tierRaw?: unknown
+    tierRaw?: unknown,
+    emotesRaw?: unknown,
+    bitsRaw?: unknown
   ): { ok: true; message: ChatMessage; alert: OverlayAlertItem | null } | { ok: false; error: string } => {
     const validation = validateChatMessageInput(authorRaw, textRaw);
     if (!validation.valid) {
@@ -166,7 +173,9 @@ async function startServer(): Promise<void> {
 
     const now = Date.now();
     const role = normalizeRole(roleRaw);
-    const tier = normalizeTier(tierRaw);
+    const bits = sanitizeBits(bitsRaw);
+    const emotes: TwitchEmoteSpan[] = sanitizeEmoteSpans(emotesRaw);
+    const tier = normalizeTier(tierRaw ?? (bits > 0 ? 'priority' : 'standard'));
     const alertDecision = shouldTriggerAlert(
       { text: validation.text, tier, role },
       state.settings,
@@ -184,6 +193,12 @@ async function startServer(): Promise<void> {
       soundIdUsed: alertDecision.soundId,
       read: false,
     };
+    if (emotes.length > 0) {
+      message.emotes = emotes;
+    }
+    if (bits > 0) {
+      message.bits = bits;
+    }
 
     state.messages = [...state.messages, message].slice(-200);
 
@@ -201,6 +216,12 @@ async function startServer(): Promise<void> {
         createdAt: now,
         expiresAt: now + state.settings.overlay.durationSeconds * 1000,
       };
+      if (message.emotes) {
+        alert.emotes = message.emotes;
+      }
+      if (message.bits) {
+        alert.bits = message.bits;
+      }
     }
 
     persistState();
@@ -298,7 +319,9 @@ async function startServer(): Promise<void> {
             parsed.displayName,
             parsed.text,
             parsed.role,
-            parsed.isHighlighted ? 'priority' : 'standard'
+            parsed.isHighlighted ? 'priority' : 'standard',
+            parsed.emotes,
+            parsed.bits
           );
         }
       }
@@ -387,6 +410,12 @@ async function startServer(): Promise<void> {
       createdAt: now,
       expiresAt: now + state.settings.overlay.durationSeconds * 1000,
     };
+    if (found.emotes && found.emotes.length > 0) {
+      alert.emotes = found.emotes;
+    }
+    if (found.bits && found.bits > 0) {
+      alert.bits = found.bits;
+    }
 
     broadcast({ type: 'alert:triggered', alert });
     return alert;
@@ -517,7 +546,9 @@ async function startServer(): Promise<void> {
       typeof body?.author === 'string' ? body.author : '',
       typeof body?.text === 'string' ? body.text : '',
       body?.role,
-      body?.tier
+      body?.tier,
+      body?.emotes,
+      body?.bits
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });

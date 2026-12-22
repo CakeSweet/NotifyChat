@@ -31,7 +31,7 @@ import { isTauriRuntime, showTauriOverlayToast } from '../utils/tauriBridge';
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting';
 export type RuntimeTransport = 'server' | 'standalone';
 
-export interface CueChatClientState {
+export interface NotifyChatClientState {
   messages: ChatMessage[];
   unreadCount: number;
   settings: AlertSettings;
@@ -56,10 +56,10 @@ export interface CueChatClientState {
   updateSettings: (patch: AlertSettingsPatch) => Promise<void>;
 }
 
-export function useCueChatClient(options?: {
+export function useNotifyChatClient(options?: {
   playAudio?: boolean;
   view?: AppView;
-}): CueChatClientState {
+}): NotifyChatClientState {
   const playAudioEnabled = options?.playAudio ?? true;
   const viewRole: AppView = options?.view ?? 'console';
   const isTauriDesktop = isTauriRuntime();
@@ -151,8 +151,12 @@ export function useCueChatClient(options?: {
       Notification.permission === 'granted'
     ) {
       try {
+        const bodyText =
+          alert.bits && alert.bits > 0
+            ? `[${tr.feed.bitsBadge(alert.bits)}] ${alert.text}`
+            : alert.text;
         new Notification(tr.alerts.desktopTitle(alert.author), {
-          body: alert.text,
+          body: bodyText,
           tag: alert.id,
         });
       } catch {

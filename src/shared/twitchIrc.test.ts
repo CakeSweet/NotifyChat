@@ -47,3 +47,19 @@ test('parseTwitchIrcLine parses PING, JOIN/366, NOTICE, and PRIVMSG with IRCv3 t
     assert.equal(parsedAction.text, 'waves to chat');
   }
 });
+
+test('parseTwitchIrcLine extracts global/subscriber emotes and bits tags', () => {
+  const cheerLine =
+    '@badges=subscriber/6;bits=500;display-name=BitFan;emotes=25:9-13/emotesv2_sub42:15-22 :bitfan!bitfan@bitfan.tmi.twitch.tv PRIVMSG #shroud :Cheer500 Kappa subEmote';
+  const parsed = parseTwitchIrcLine(cheerLine);
+  assert.equal(parsed.type, 'privmsg');
+  if (parsed.type === 'privmsg') {
+    assert.equal(parsed.bits, 500);
+    assert.equal(parsed.isHighlighted, true);
+    assert.deepEqual(parsed.emotes, [
+      { id: '25', start: 9, end: 13 },
+      { id: 'emotesv2_sub42', start: 15, end: 22 },
+    ]);
+  }
+});
+

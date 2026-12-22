@@ -19,6 +19,7 @@ import {
 } from '../shared/chatLogic';
 import { getTranslations } from '../shared/i18n';
 import type { TwitchStatus } from '../shared/twitchIrc';
+import { BitsBadge, RichChatText } from './RichChatText';
 
 interface ChatFeedPanelProps {
   messages: ChatMessage[];
@@ -290,7 +291,7 @@ export function ChatFeedPanel({
                   key={msg.id}
                   data-testid="chat-message-row"
                   data-unread={isUnread ? 'true' : 'false'}
-                  className="group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--app-row-hover)]"
+                  className="chat-row-opt group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--app-row-hover)]"
                   style={
                     isUnread
                       ? { backgroundColor: 'var(--app-unread-bg)' }
@@ -327,9 +328,26 @@ export function ChatFeedPanel({
                           <span>{tr.feed.priorityBadge}</span>
                         </span>
                       )}
+                      {(msg.bits ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <BitsBadge
+                            bits={msg.bits!}
+                            label={tr.feed.bitsBadge(msg.bits!)}
+                            compact
+                          />
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 text-[13px] leading-snug text-slate-200 break-words">
-                      {msg.text}
+                      <RichChatText
+                        text={msg.text}
+                        emotes={msg.emotes}
+                        bits={msg.bits}
+                        emoteSize={20}
+                      />
                     </p>
                   </div>
 

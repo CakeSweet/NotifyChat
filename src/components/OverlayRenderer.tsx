@@ -6,6 +6,7 @@ import {
   type OverlayConfig,
 } from '../shared/chatLogic';
 import { getTranslations } from '../shared/i18n';
+import { BitsBadge, RichChatText } from './RichChatText';
 
 interface OverlayRendererProps {
   alerts: OverlayAlertItem[];
@@ -122,7 +123,22 @@ export function OverlayRenderer({
                 compact ? 'text-xs' : 'text-sm'
               }`}
             >
-              {alert.text}
+              {(alert.bits ?? 0) > 0 && (
+                <span className="mr-1.5 inline-flex align-middle">
+                  <BitsBadge
+                    bits={alert.bits!}
+                    label={tr.feed.bitsBadge(alert.bits!)}
+                    compact={compact}
+                  />
+                </span>
+              )}
+              <RichChatText
+                text={alert.text}
+                emotes={alert.emotes}
+                bits={alert.bits}
+                emoteSize={compact ? 18 : 22}
+                eager
+              />
             </p>
           </article>
         );

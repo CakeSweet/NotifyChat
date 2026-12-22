@@ -151,6 +151,11 @@ html.is-scrolling ::-webkit-scrollbar-thumb:hover,
   animation: overlayEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.chat-row-opt {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-overlay-enter {
     animation: none;
