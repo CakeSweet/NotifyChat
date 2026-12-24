@@ -352,7 +352,8 @@ async fn finish_overlay_reposition(
     {
         let state = app.state::<ToastState>();
         state.repositioning.store(false, Ordering::SeqCst);
-        if let Ok(mut pending) = state.pending_reposition.lock() {
+        let lock_result = state.pending_reposition.lock();
+        if let Ok(mut pending) = lock_result {
             *pending = None;
         }
     }
