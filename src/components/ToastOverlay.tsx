@@ -1,22 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
   enqueueOverlayAlert,
   pruneExpiredAlerts,
   type AppLanguage,
   type AppTheme,
+  type CustomOverlayPosition,
   type OverlayAlertItem,
   type OverlayConfig,
 } from '../shared/chatLogic';
-import type { OverlayToastPayload } from '../utils/tauriBridge';
+import {
+  finishTauriOverlayReposition,
+  type OverlayRepositionPayload,
+  type OverlayToastPayload,
+} from '../utils/tauriBridge';
 import { OverlayRenderer } from './OverlayRenderer';
+import { OverlayRepositionMode } from './OverlayRepositionMode';
 
 export function ToastOverlay() {
   const [alerts, setAlerts] = useState<OverlayAlertItem[]>([]);
   const [config, setConfig] = useState<OverlayConfig>(DEFAULT_SETTINGS.overlay);
   const [language, setLanguage] = useState<AppLanguage>(DEFAULT_SETTINGS.language);
   const [appTheme, setAppTheme] = useState<AppTheme>(DEFAULT_SETTINGS.appTheme);
+  const [repositioning, setRepositioning] = useState(false);
   const shownRef = useRef(false);
+  const generationRef = useRef<number | null>(null);
+  const alertsCountRef = useRef(0);
+
+  useEffect(() => {
+    alertsCountRef.current = alerts.length;
+  }, [alerts.length]);
 
   useEffect(() => {
     document.documentElement.dataset.appTheme = appTheme;
@@ -36,7 +49,8 @@ export function ToastOverlay() {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    let unlistenToast: (() => void) | null = null;
+    let unlistenReposition: (() => void) | null = null;
 
     const applyPayload = (payload: OverlayToastPayload | null | undefined) => {
       if (!payload || !payload.alert) return;
@@ -51,15 +65,45 @@ export function ToastOverlay() {
         enqueueOverlayAlert(prev, payload.alert, nextConfig.maxVisible)
       );
       shownRef.current = true;
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke<number>('get_toast_generation'))
+        .then((gen) => {
+          if (!disposed) generationRef.current = gen;
+        })
+        .catch(() => {
+          // Ignore outside Tauri
+        });
+    };
+
+    const applyRepositionPayload = (
+      payload: OverlayRepositionPayload | null | undefined
+    ) => {
+      if (!payload) return;
+      const nextConfig = payload.config ?? DEFAULT_SETTINGS.overlay;
+      const nextLanguage = payload.language ?? DEFAULT_SETTINGS.language;
+      const nextTheme = payload.appTheme ?? DEFAULT_SETTINGS.appTheme;
+      document.documentElement.dataset.appTheme = nextTheme;
+      setAppTheme(nextTheme);
+      setConfig(nextConfig);
+      setLanguage(nextLanguage);
+      setRepositioning(true);
     };
 
     void import('@tauri-apps/api/event')
-      .then(({ listen }) => listen<OverlayToastPayload>('overlay-toast', (event) => applyPayload(event.payload)))
-      .then((fn) => {
+      .then(async ({ listen }) => {
+        const fnToast = await listen<OverlayToastPayload>('overlay-toast', (event) =>
+          applyPayload(event.payload)
+        );
+        const fnRepo = await listen<OverlayRepositionPayload>(
+          'overlay-reposition-start',
+          (event) => applyRepositionPayload(event.payload)
+        );
         if (disposed) {
-          fn();
+          fnToast();
+          fnRepo();
         } else {
-          unlisten = fn;
+          unlistenToast = fnToast;
+          unlistenReposition = fnRepo;
         }
       })
       .catch(() => {
@@ -75,46 +119,101 @@ export function ToastOverlay() {
         // Ignore invoke errors outside Tauri
       });
 
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) =>
+        invoke<OverlayRepositionPayload | null>('take_pending_reposition')
+      )
+      .then((pending) => {
+        if (!disposed) applyRepositionPayload(pending);
+      })
+      .catch(() => {
+        // Ignore invoke errors outside Tauri
+      });
+
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenToast?.();
+      unlistenReposition?.();
     };
   }, []);
 
   useEffect(() => {
-    if (alerts.length === 0) return;
-    const timer = window.setInterval(() => {
+    if (alerts.length === 0 || repositioning) return;
+    const expireTimer = window.setInterval(() => {
       const now = Date.now();
       setAlerts((prev) => {
         const next = pruneExpiredAlerts(prev, now);
         return next.length === prev.length ? prev : next;
       });
     }, 200);
-    return () => window.clearInterval(timer);
-  }, [alerts.length]);
+    // Periodically re-assert HWND_TOPMOST while alerts are visible so borderless/fullscreen games cannot push them behind
+    const topmostTimer = window.setInterval(() => {
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('keep_overlay_toast_on_top'))
+        .catch(() => {
+          // Ignore outside Tauri
+        });
+    }, 750);
+    return () => {
+      window.clearInterval(expireTimer);
+      window.clearInterval(topmostTimer);
+    };
+  }, [alerts.length, repositioning]);
 
   useEffect(() => {
-    if (alerts.length === 0 && shownRef.current) {
+    if (alerts.length === 0 && shownRef.current && !repositioning) {
       shownRef.current = false;
+      const expectedGeneration = generationRef.current;
       void import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke('hide_overlay_toast'))
+        .then(({ invoke }) =>
+          invoke('hide_overlay_toast', {
+            expectedGeneration: expectedGeneration ?? undefined,
+          })
+        )
         .catch(() => {
           // Ignore invoke errors outside Tauri
         });
     }
-  }, [alerts.length]);
+  }, [alerts.length, repositioning]);
+
+  const handleConfirmReposition = useCallback((nextPos: CustomOverlayPosition) => {
+    setConfig((prev) => ({
+      ...prev,
+      position: 'custom',
+      customPosition: nextPos,
+    }));
+    setRepositioning(false);
+    void finishTauriOverlayReposition(nextPos, alertsCountRef.current > 0);
+  }, []);
+
+  const handleCancelReposition = useCallback(() => {
+    setRepositioning(false);
+    void finishTauriOverlayReposition(null, alertsCountRef.current > 0);
+  }, []);
 
   return (
     <div
       data-testid="overlay-toast-root"
-      className="fixed inset-0 h-screen w-screen overflow-hidden bg-transparent pointer-events-none"
+      className={`fixed inset-0 h-screen w-screen overflow-hidden bg-transparent ${
+        repositioning ? 'pointer-events-auto' : 'pointer-events-none'
+      }`}
     >
-      <OverlayRenderer
-        alerts={alerts}
-        config={config}
-        language={language}
-        fixed
-      />
+      {!repositioning && (
+        <OverlayRenderer
+          alerts={alerts}
+          config={config}
+          language={language}
+          fixed
+        />
+      )}
+      {repositioning && (
+        <OverlayRepositionMode
+          config={config}
+          language={language}
+          onConfirm={handleConfirmReposition}
+          onCancel={handleCancelReposition}
+        />
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ import {
   type WsServerEvent,
 } from '../shared/chatLogic';
 import type { TwitchStatus } from '../shared/twitchIrc';
+import type { YouTubeStatus } from '../shared/youtubeLive';
 import { getTranslations } from '../shared/i18n';
 import {
   isAudioContextRunning,
@@ -39,6 +40,7 @@ export interface NotifyChatClientState {
   connectedCount: number;
   connectionStatus: ConnectionStatus;
   twitchStatus: TwitchStatus;
+  youtubeStatus: YouTubeStatus;
   loading: boolean;
   audioUnlocked: boolean;
   lastAlertNotice: string | null;
@@ -48,6 +50,8 @@ export interface NotifyChatClientState {
   previewSound: (soundId: string) => Promise<void>;
   connectTwitch: (channel: string) => Promise<{ ok: boolean; error?: string }>;
   disconnectTwitch: () => Promise<void>;
+  connectYouTube: (input: string) => Promise<{ ok: boolean; error?: string }>;
+  disconnectYouTube: () => Promise<void>;
   deleteMessage: (messageId: string) => Promise<void>;
   clearMessages: () => Promise<void>;
   markAsRead: (messageId?: string) => Promise<void>;
@@ -72,6 +76,12 @@ export function useNotifyChatClient(options?: {
   const [twitchStatus, setTwitchStatus] = useState<TwitchStatus>({
     state: 'disconnected',
     channel: '',
+  });
+  const [youtubeStatus, setYouTubeStatus] = useState<YouTubeStatus>({
+    state: 'disconnected',
+    input: '',
+    channelTitle: '',
+    videoId: '',
   });
   const [loading, setLoading] = useState<boolean>(true);
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
@@ -190,6 +200,7 @@ export function useNotifyChatClient(options?: {
           setSettings(mergeAlertSettings(DEFAULT_SETTINGS, payload.settings));
           setConnectedCount(payload.connectedCount);
           setTwitchStatus(payload.twitchStatus);
+          if (payload.youtubeStatus) setYouTubeStatus(payload.youtubeStatus);
           setLoading(false);
           break;
         case 'chat:message':
@@ -223,6 +234,9 @@ export function useNotifyChatClient(options?: {
         case 'twitch:status':
           setTwitchStatus(payload.status);
           break;
+        case 'youtube:status':
+          setYouTubeStatus(payload.status);
+          break;
       }
     },
     [handleIncomingAlert]
@@ -254,6 +268,7 @@ export function useNotifyChatClient(options?: {
       setMessages(snap.messages);
       setSettings(mergeAlertSettings(DEFAULT_SETTINGS, snap.settings));
       setTwitchStatus(snap.twitchStatus);
+      setYouTubeStatus(snap.youtubeStatus);
       setConnectedCount(snap.connectedCount);
       setConnectionStatus('live');
       setLoading(false);
@@ -320,6 +335,7 @@ export function useNotifyChatClient(options?: {
         if (Array.isArray(data.messages)) setMessages(data.messages);
         if (data.settings) setSettings(mergeAlertSettings(DEFAULT_SETTINGS, data.settings));
         if (data.twitchStatus) setTwitchStatus(data.twitchStatus);
+        if (data.youtubeStatus) setYouTubeStatus(data.youtubeStatus);
         if (
           typeof data.connectedCount === 'number' &&
           data.connectedCount > 0 &&
@@ -398,6 +414,39 @@ export function useNotifyChatClient(options?: {
     const sent = await sendWsOrRest({ type: 'twitch:disconnect' });
     if (!sent) {
       await fetch('/api/twitch/disconnect', { method: 'POST' });
+    }
+  }, [sendWsOrRest]);
+
+  const connectYouTube = useCallback(
+    async (input: string): Promise<{ ok: boolean; error?: string }> => {
+      if (standaloneRef.current) {
+        return standaloneRef.current.connectYouTube(input);
+      }
+      const response = await fetch('/api/youtube/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input }),
+      });
+      const data = (await response.json()) as { error?: string; status?: YouTubeStatus };
+      if (!response.ok) {
+        return { ok: false, error: data.error ?? 'Failed to connect to YouTube live chat.' };
+      }
+      if (data.status) {
+        setYouTubeStatus(data.status);
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  const disconnectYouTube = useCallback(async (): Promise<void> => {
+    if (standaloneRef.current) {
+      standaloneRef.current.disconnectYouTube();
+      return;
+    }
+    const sent = await sendWsOrRest({ type: 'youtube:disconnect' });
+    if (!sent) {
+      await fetch('/api/youtube/disconnect', { method: 'POST' });
     }
   }, [sendWsOrRest]);
 
@@ -537,6 +586,7 @@ export function useNotifyChatClient(options?: {
     connectedCount,
     connectionStatus,
     twitchStatus,
+    youtubeStatus,
     loading,
     audioUnlocked,
     lastAlertNotice,
@@ -546,6 +596,8 @@ export function useNotifyChatClient(options?: {
     previewSound,
     connectTwitch,
     disconnectTwitch,
+    connectYouTube,
+    disconnectYouTube,
     deleteMessage,
     clearMessages,
     markAsRead,

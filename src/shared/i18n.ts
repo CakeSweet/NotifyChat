@@ -80,8 +80,28 @@ export interface AppTranslations {
     invalidChannelError: string;
     connectFailedError: string;
   };
+  youtube: {
+    heading: string;
+    listeningTo: (channel: string) => string;
+    connectingTo: (channel: string) => string;
+    connectionError: string;
+    notConnected: string;
+    channelInputLabel: string;
+    channelPlaceholder: string;
+    connectingBtn: string;
+    switchChannelBtn: string;
+    connectBtn: string;
+    disconnectBtn: string;
+    emptyInputError: string;
+    invalidInputError: string;
+    connectFailedError: string;
+    noLiveStreamError: string;
+  };
   feed: {
     heading: string;
+    platformAll: string;
+    platformTwitch: string;
+    platformYouTube: string;
     messageSingular: string;
     messagePlural: string;
     unreadSuffix: (count: number) => string;
@@ -134,6 +154,14 @@ export interface AppTranslations {
     openAria: string;
     cornerPosition: string;
     positions: Record<OverlayPosition, string>;
+    repositionBtn: string;
+    repositionTitle: string;
+    repositionHint: string;
+    repositionConfirm: string;
+    repositionCancel: string;
+    repositionKeysHint: string;
+    repositionSampleAuthor: string;
+    customPositionActive: (x: number, y: number) => string;
     cardTheme: string;
     cardThemes: Record<OverlayTheme, string>;
     displayDuration: string;
@@ -266,8 +294,28 @@ const EN_TRANSLATIONS: AppTranslations = {
       'Channel name can only contain letters, numbers, and underscores (max 25).',
     connectFailedError: 'Could not connect to Twitch channel.',
   },
+  youtube: {
+    heading: 'YouTube Live Chat',
+    listeningTo: (channel) => `Listening to ${channel}`,
+    connectingTo: (channel) => `Connecting to ${channel}...`,
+    connectionError: 'Connection error',
+    notConnected: 'Not connected',
+    channelInputLabel: 'YouTube channel URL or @handle',
+    channelPlaceholder: 'Channel URL, @handle, or live link',
+    connectingBtn: 'Connecting...',
+    switchChannelBtn: 'Switch',
+    connectBtn: 'Connect Youtube',
+    disconnectBtn: 'Disconnect',
+    emptyInputError: 'Enter a YouTube channel URL, @handle, or live link.',
+    invalidInputError: 'Use a valid YouTube @handle, channel URL, or live link.',
+    connectFailedError: 'Could not connect to YouTube live chat.',
+    noLiveStreamError: 'No active live stream chat found for this channel.',
+  },
   feed: {
-    heading: 'Incoming Twitch Chat',
+    heading: 'Incoming Chat',
+    platformAll: 'All',
+    platformTwitch: 'Twitch',
+    platformYouTube: 'YouTube',
     messageSingular: 'message',
     messagePlural: 'messages',
     unreadSuffix: (count) => `· ${count} unread`,
@@ -280,16 +328,16 @@ const EN_TRANSLATIONS: AppTranslations = {
     },
     markAllRead: 'Mark All Read',
     clearChat: 'Clear Chat',
-    searchLabel: 'Filter Twitch chat messages',
-    searchPlaceholder: 'Filter by Twitch username or message...',
+    searchLabel: 'Filter chat messages',
+    searchPlaceholder: 'Filter by username or message...',
     loadingLabel: 'Loading chat messages',
-    waitingTitle: 'Waiting for Twitch chat connection',
+    waitingTitle: 'Waiting for chat connection',
     noMatchTitle: 'No messages match this filter',
     listeningHint:
-      'New messages sent in your Twitch chat will appear here, play your custom sound alert, and pop up on your screen.',
+      'New messages from Twitch and YouTube will appear here, play your sound alert, and pop up on your screen.',
     waitingHint:
-      'Enter your Twitch channel above and click Connect Twitch. Every incoming message will alert you with your custom sound and screen popup.',
-    noMatchHint: 'Try clearing the search query or switching back to All roles.',
+      'Connect Twitch or YouTube above. Every incoming message will alert you with your custom sound and screen popup.',
+    noMatchHint: 'Try clearing the search query or switching filters back to All.',
     sendTestAlert: 'Send Test Alert',
     unreadBadge: 'Unread',
     priorityBadge: 'Priority',
@@ -338,7 +386,16 @@ const EN_TRANSLATIONS: AppTranslations = {
       'top-right': 'Top Right',
       'bottom-left': 'Bottom Left',
       'bottom-right': 'Bottom Right',
+      custom: 'Custom',
     },
+    repositionBtn: 'Reposition',
+    repositionTitle: 'Reposition Alert',
+    repositionHint: 'Drag this notification to the exact spot where you want alerts to appear.',
+    repositionConfirm: 'Confirm position',
+    repositionCancel: 'Cancel repositioning',
+    repositionKeysHint: 'Drag to move · Enter save · Esc cancel',
+    repositionSampleAuthor: 'Alert Position',
+    customPositionActive: (x, y) => `Custom (${Math.round(x)}%, ${Math.round(y)}%)`,
     cardTheme: 'Card Theme',
     cardThemes: {
       'studio-dark': 'App Theme',
@@ -475,8 +532,28 @@ const PT_TRANSLATIONS: AppTranslations = {
       'O nome do canal pode conter apenas letras, números e underline (máx. 25).',
     connectFailedError: 'Não foi possível conectar ao canal da Twitch.',
   },
+  youtube: {
+    heading: 'Chat ao Vivo do YouTube',
+    listeningTo: (channel) => `Ouvindo ${channel}`,
+    connectingTo: (channel) => `Conectando a ${channel}...`,
+    connectionError: 'Erro na conexão',
+    notConnected: 'Desconectado',
+    channelInputLabel: 'URL ou @handle do canal do YouTube',
+    channelPlaceholder: 'URL do canal, @handle ou link da live',
+    connectingBtn: 'Conectando...',
+    switchChannelBtn: 'Trocar',
+    connectBtn: 'Conectar Youtube',
+    disconnectBtn: 'Desconectar',
+    emptyInputError: 'Digite a URL do canal, @handle ou link da live do YouTube.',
+    invalidInputError: 'Use um @handle, URL de canal ou link de live válido do YouTube.',
+    connectFailedError: 'Não foi possível conectar ao chat ao vivo do YouTube.',
+    noLiveStreamError: 'Nenhuma live com chat ativo encontrada nesse canal.',
+  },
   feed: {
-    heading: 'Chat da Twitch ao Vivo',
+    heading: 'Chat ao Vivo',
+    platformAll: 'Todos',
+    platformTwitch: 'Twitch',
+    platformYouTube: 'YouTube',
     messageSingular: 'mensagem',
     messagePlural: 'mensagens',
     unreadSuffix: (count) =>
@@ -490,16 +567,16 @@ const PT_TRANSLATIONS: AppTranslations = {
     },
     markAllRead: 'Marcar Lidas',
     clearChat: 'Limpar Chat',
-    searchLabel: 'Filtrar mensagens do chat da Twitch',
-    searchPlaceholder: 'Filtrar por usuário ou mensagem da Twitch...',
+    searchLabel: 'Filtrar mensagens do chat',
+    searchPlaceholder: 'Filtrar por usuário ou mensagem...',
     loadingLabel: 'Carregando mensagens do chat',
-    waitingTitle: 'Aguardando conexão com o chat da Twitch',
+    waitingTitle: 'Aguardando conexão com o chat',
     noMatchTitle: 'Nenhuma mensagem encontrada para este filtro',
     listeningHint:
-      'Novas mensagens enviadas no seu chat da Twitch aparecerão aqui, tocarão seu alerta sonoro e abrirão um popup na tela.',
+      'Novas mensagens da Twitch e do YouTube aparecerão aqui, tocarão seu alerta sonoro e abrirão um popup na tela.',
     waitingHint:
-      'Digite seu canal da Twitch acima e clique em Conectar Twitch. Cada mensagem recebida avisará você com som e popup na tela.',
-    noMatchHint: 'Tente limpar a busca ou voltar para Todos os cargos.',
+      'Conecte a Twitch ou o YouTube acima. Cada mensagem recebida avisará você com som e popup na tela.',
+    noMatchHint: 'Tente limpar a busca ou voltar os filtros para Todos.',
     sendTestAlert: 'Testar Alerta',
     unreadBadge: 'Não lida',
     priorityBadge: 'Prioridade',
@@ -549,7 +626,16 @@ const PT_TRANSLATIONS: AppTranslations = {
       'top-right': 'Superior Dir.',
       'bottom-left': 'Inferior Esq.',
       'bottom-right': 'Inferior Dir.',
+      custom: 'Personalizada',
     },
+    repositionBtn: 'Reposicionar',
+    repositionTitle: 'Reposicionar Alerta',
+    repositionHint: 'Arraste esta notificação até o lugar exato onde deseja exibir os alertas.',
+    repositionConfirm: 'Confirmar posição',
+    repositionCancel: 'Cancelar reposicionamento',
+    repositionKeysHint: 'Arraste para mover · Enter salva · Esc cancela',
+    repositionSampleAuthor: 'Posição do Alerta',
+    customPositionActive: (x, y) => `Personalizada (${Math.round(x)}%, ${Math.round(y)}%)`,
     cardTheme: 'Estilo do Cartão',
     cardThemes: {
       'studio-dark': 'Tema do App',

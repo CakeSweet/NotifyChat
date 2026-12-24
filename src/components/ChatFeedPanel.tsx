@@ -14,17 +14,21 @@ import {
   orderMessages,
   type AppLanguage,
   type ChatMessage,
+  type ChatPlatform,
   type ChatRole,
   type ChatSortOrder,
 } from '../shared/chatLogic';
 import { getTranslations } from '../shared/i18n';
 import type { TwitchStatus } from '../shared/twitchIrc';
+import type { YouTubeStatus } from '../shared/youtubeLive';
+import { PlatformIcon } from './PlatformIcon';
 import { BitsBadge, RichChatText } from './RichChatText';
 
 interface ChatFeedPanelProps {
   messages: ChatMessage[];
   unreadCount: number;
   twitchStatus: TwitchStatus;
+  youtubeStatus: YouTubeStatus;
   loading: boolean;
   language: AppLanguage;
   onDeleteMessage: (messageId: string) => Promise<void>;
@@ -47,6 +51,7 @@ export function ChatFeedPanel({
   messages,
   unreadCount,
   twitchStatus,
+  youtubeStatus,
   loading,
   language,
   onDeleteMessage,
@@ -57,6 +62,7 @@ export function ChatFeedPanel({
 }: ChatFeedPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<ChatRole | 'all'>('all');
+  const [platformFilter, setPlatformFilter] = useState<ChatPlatform | 'all'>('all');
   const [sortOrder, setSortOrder] = useState<ChatSortOrder>('newest');
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
 
@@ -64,10 +70,13 @@ export function ChatFeedPanel({
   const prevCountRef = useRef(0);
   const tr = getTranslations(language);
 
+  const isAnyConnected =
+    twitchStatus.state === 'connected' || youtubeStatus.state === 'connected';
+
   const visibleMessages = useMemo(() => {
-    const filtered = filterMessages(messages, searchQuery, roleFilter);
+    const filtered = filterMessages(messages, searchQuery, roleFilter, platformFilter);
     return orderMessages(filtered, sortOrder);
-  }, [messages, searchQuery, roleFilter, sortOrder]);
+  }, [messages, searchQuery, roleFilter, platformFilter, sortOrder]);
 
   const updateScrollState = useCallback(() => {
     const el = listRef.current;
@@ -206,12 +215,46 @@ export function ChatFeedPanel({
         </div>
       </div>
 
-      {/* Search & Order Toggle */}
-      <div className="flex items-center gap-2 border-b border-[var(--app-border)] px-4 py-2 bg-[var(--app-toolbar)]">
+      {/* Search, Platform Filter Tags & Order Toggle */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--app-border)] px-4 py-2 bg-[var(--app-toolbar)]">
+        <div
+          role="group"
+          aria-label="Platform filter"
+          data-testid="platform-filter-group"
+          className="flex items-center gap-0.5 rounded-lg bg-[var(--app-inset)] p-0.5 border border-[var(--app-border)] shrink-0"
+        >
+          {(['all', 'twitch', 'youtube'] as const).map((plat) => {
+            const active = platformFilter === plat;
+            return (
+              <button
+                key={plat}
+                type="button"
+                data-testid={`platform-filter-${plat}`}
+                aria-pressed={active}
+                onClick={() => setPlatformFilter(plat)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
+                  active
+                    ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {plat !== 'all' && <PlatformIcon platform={plat} className="h-3 w-3" />}
+                <span>
+                  {plat === 'all'
+                    ? tr.feed.platformAll
+                    : plat === 'twitch'
+                      ? tr.feed.platformTwitch
+                      : tr.feed.platformYouTube}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <label htmlFor="chat-search-input" className="sr-only">
           {tr.feed.searchLabel}
         </label>
-        <div className="relative flex flex-1 min-w-0 items-center">
+        <div className="relative flex flex-1 min-w-[150px] items-center">
           <Search className="h-3.5 w-3.5 text-slate-500 pointer-events-none absolute left-2.5" />
           <input
             id="chat-search-input"
@@ -259,14 +302,14 @@ export function ChatFeedPanel({
             <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
               <p className="font-display text-sm font-medium text-slate-200">
                 {messages.length === 0
-                  ? twitchStatus.state === 'connected'
-                    ? tr.twitch.listeningTo(twitchStatus.channel)
+                  ? isAnyConnected
+                    ? tr.feed.heading
                     : tr.feed.waitingTitle
                   : tr.feed.noMatchTitle}
               </p>
               <p className="mt-1 max-w-md text-xs text-slate-400">
                 {messages.length === 0
-                  ? twitchStatus.state === 'connected'
+                  ? isAnyConnected
                     ? tr.feed.listeningHint
                     : tr.feed.waitingHint
                   : tr.feed.noMatchHint}
@@ -300,6 +343,10 @@ export function ChatFeedPanel({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <PlatformIcon
+                        platform={msg.platform === 'youtube' ? 'youtube' : 'twitch'}
+                        className="h-3.5 w-3.5"
+                      />
                       <span className="font-display text-xs sm:text-sm font-semibold text-slate-100">
                         {msg.author}
                       </span>

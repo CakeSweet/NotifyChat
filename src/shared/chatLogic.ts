@@ -1,10 +1,21 @@
+export type ChatPlatform = 'twitch' | 'youtube';
 export type ChatRole = 'viewer' | 'subscriber' | 'moderator' | 'streamer';
 export type AlertTier = 'standard' | 'priority';
-export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export type OverlayPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'custom';
 export type OverlayTheme = 'studio-dark' | 'frosted-glass' | 'high-contrast';
 export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue';
 export type AppLanguage = 'en' | 'pt';
 export type AppView = 'console' | 'overlay';
+
+export interface CustomOverlayPosition {
+  x: number;
+  y: number;
+}
 
 export type SoundPresetId =
   | 'studio-chime'
@@ -31,6 +42,7 @@ export interface CustomSound {
 
 export interface OverlayConfig {
   position: OverlayPosition;
+  customPosition?: CustomOverlayPosition;
   theme: OverlayTheme;
   durationSeconds: number;
   maxVisible: number;
@@ -64,6 +76,7 @@ export interface ChatMessage {
   timestamp: number;
   soundIdUsed: string | null;
   read: boolean;
+  platform?: ChatPlatform;
   emotes?: import('./twitchEmotes.ts').TwitchEmoteSpan[];
   bits?: number;
 }
@@ -79,6 +92,7 @@ export interface OverlayAlertItem {
   createdAt: number;
   expiresAt: number;
   isTest?: boolean;
+  platform?: ChatPlatform;
   emotes?: import('./twitchEmotes.ts').TwitchEmoteSpan[];
   bits?: number;
 }
@@ -90,6 +104,7 @@ export type WsServerEvent =
       settings: AlertSettings;
       connectedCount: number;
       twitchStatus: import('./twitchIrc.ts').TwitchStatus;
+      youtubeStatus?: import('./youtubeLive.ts').YouTubeStatus;
     }
   | {
       type: 'chat:message';
@@ -122,6 +137,10 @@ export type WsServerEvent =
   | {
       type: 'twitch:status';
       status: import('./twitchIrc.ts').TwitchStatus;
+    }
+  | {
+      type: 'youtube:status';
+      status: import('./youtubeLive.ts').YouTubeStatus;
     };
 
 export type AlertSettingsPatch = Omit<Partial<AlertSettings>, 'overlay'> & {
@@ -160,6 +179,13 @@ export type WsClientEvent =
     }
   | {
       type: 'twitch:disconnect';
+    }
+  | {
+      type: 'youtube:connect';
+      input: string;
+    }
+  | {
+      type: 'youtube:disconnect';
     };
 
 export const SOUND_PRESETS: SoundPresetMeta[] = [
@@ -340,10 +366,17 @@ export type ChatSortOrder = 'newest' | 'oldest';
 export function filterMessages(
   messages: ChatMessage[],
   query: string,
-  roleFilter: ChatRole | 'all'
+  roleFilter: ChatRole | 'all',
+  platformFilter: ChatPlatform | 'all' = 'all'
 ): ChatMessage[] {
   const normalizedQuery = query.trim().toLowerCase();
   return messages.filter((msg) => {
+    if (platformFilter !== 'all') {
+      const msgPlatform: ChatPlatform = msg.platform === 'youtube' ? 'youtube' : 'twitch';
+      if (msgPlatform !== platformFilter) {
+        return false;
+      }
+    }
     if (roleFilter !== 'all' && msg.role !== roleFilter) {
       return false;
     }
@@ -385,6 +418,35 @@ export function mergeAlertSettings(
     ...current.overlay,
     ...(patch.overlay ?? {}),
   };
+
+  const validPositions: OverlayPosition[] = [
+    'top-left',
+    'top-right',
+    'bottom-left',
+    'bottom-right',
+    'custom',
+  ];
+  if (!validPositions.includes(nextOverlay.position)) {
+    nextOverlay.position = current.overlay.position;
+  }
+
+  if (patch.overlay && 'customPosition' in patch.overlay) {
+    if (isValidCustomPositionInput(patch.overlay.customPosition)) {
+      nextOverlay.customPosition = clampCustomPosition(patch.overlay.customPosition);
+    } else if (patch.overlay.customPosition === undefined) {
+      delete nextOverlay.customPosition;
+    } else {
+      nextOverlay.customPosition = current.overlay.customPosition
+        ? clampCustomPosition(current.overlay.customPosition)
+        : undefined;
+    }
+  } else if (nextOverlay.customPosition) {
+    nextOverlay.customPosition = clampCustomPosition(nextOverlay.customPosition);
+  }
+
+  if (nextOverlay.position === 'custom' && !nextOverlay.customPosition) {
+    nextOverlay.customPosition = getCornerDefaultPosition(current.overlay.position);
+  }
 
   nextOverlay.durationSeconds = Math.max(
     2,
@@ -449,3 +511,80 @@ export function getRoleDisplayLabel(role: ChatRole): string {
       return 'Viewer';
   }
 }
+
+function isValidCustomPositionInput(
+  value: unknown
+): value is CustomOverlayPosition {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.x === 'number' &&
+    Number.isFinite(candidate.x) &&
+    typeof candidate.y === 'number' &&
+    Number.isFinite(candidate.y)
+  );
+}
+
+export function clampCustomPosition(
+  pos: CustomOverlayPosition
+): CustomOverlayPosition {
+  const safeX = Number.isFinite(pos.x) ? Math.max(0, Math.min(100, pos.x)) : 50;
+  const safeY = Number.isFinite(pos.y) ? Math.max(0, Math.min(100, pos.y)) : 50;
+  return {
+    x: Math.round(safeX * 10) / 10,
+    y: Math.round(safeY * 10) / 10,
+  };
+}
+
+export function getCornerDefaultPosition(
+  position: OverlayPosition
+): CustomOverlayPosition {
+  switch (position) {
+    case 'top-left':
+      return { x: 0, y: 0 };
+    case 'top-right':
+      return { x: 100, y: 0 };
+    case 'bottom-right':
+      return { x: 100, y: 100 };
+    case 'bottom-left':
+      return { x: 0, y: 100 };
+    case 'custom':
+    default:
+      return { x: 50, y: 50 };
+  }
+}
+
+export function resolveEffectiveOverlayPosition(
+  config: Pick<OverlayConfig, 'position' | 'customPosition'>
+): CustomOverlayPosition {
+  if (config.customPosition && isValidCustomPositionInput(config.customPosition)) {
+    return clampCustomPosition(config.customPosition);
+  }
+  return getCornerDefaultPosition(config.position);
+}
+
+export function computePositionFromDrag(
+  pointerX: number,
+  pointerY: number,
+  grabOffsetX: number,
+  grabOffsetY: number,
+  bounds: { left: number; top: number; width: number; height: number },
+  cardSize: { width: number; height: number }
+): CustomOverlayPosition {
+  const travelW = bounds.width - cardSize.width;
+  const travelH = bounds.height - cardSize.height;
+  const rawLeft = pointerX - grabOffsetX - bounds.left;
+  const rawTop = pointerY - grabOffsetY - bounds.top;
+  const x = travelW > 0 ? (rawLeft / travelW) * 100 : 50;
+  const y = travelH > 0 ? (rawTop / travelH) * 100 : 50;
+  return clampCustomPosition({ x, y });
+}
+
+export function nudgeCustomPosition(
+  pos: CustomOverlayPosition,
+  dx: number,
+  dy: number
+): CustomOverlayPosition {
+  return clampCustomPosition({ x: pos.x + dx, y: pos.y + dy });
+}
+

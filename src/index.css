@@ -26,6 +26,8 @@
   --app-row-hover: rgba(30, 41, 59, 0.42);
   --app-scroll-thumb: rgba(56, 189, 248, 0.56);
   --app-scroll-thumb-hover: rgba(125, 211, 252, 0.85);
+  --app-glass-bg: rgba(10, 22, 44, 0.68);
+  --app-glass-border: rgba(56, 189, 248, 0.32);
 }
 
 [data-app-theme="dark-purple"] {
@@ -47,6 +49,8 @@
   --app-row-hover: rgba(46, 31, 82, 0.42);
   --app-scroll-thumb: rgba(167, 139, 250, 0.58);
   --app-scroll-thumb-hover: rgba(196, 181, 253, 0.85);
+  --app-glass-bg: rgba(27, 16, 52, 0.68);
+  --app-glass-border: rgba(167, 139, 250, 0.34);
 }
 
 [data-app-theme="dark-green"] {
@@ -68,6 +72,8 @@
   --app-row-hover: rgba(16, 48, 36, 0.48);
   --app-scroll-thumb: rgba(52, 211, 153, 0.56);
   --app-scroll-thumb-hover: rgba(110, 231, 183, 0.85);
+  --app-glass-bg: rgba(10, 34, 24, 0.68);
+  --app-glass-border: rgba(52, 211, 153, 0.32);
 }
 
 .app-card {

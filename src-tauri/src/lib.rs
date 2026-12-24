@@ -26,6 +26,9 @@ struct ReleaseUpdateProgress {
 
 struct ToastState {
     pending: Mutex<Option<serde_json::Value>>,
+    pending_reposition: Mutex<Option<serde_json::Value>>,
+    repositioning: AtomicBool,
+    generation: std::sync::atomic::AtomicU64,
 }
 
 struct TrayState {
@@ -60,6 +63,108 @@ fn set_tray_language(state: tauri::State<'_, TrayState>, language: String) -> Re
     Ok(())
 }
 
+fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let size = *monitor.size();
+        let position = *monitor.position();
+        let pos_changed = window
+            .outer_position()
+            .map(|cur| cur.x != position.x || cur.y != position.y)
+            .unwrap_or(true);
+        let size_changed = window
+            .outer_size()
+            .map(|cur| cur.width != size.width || cur.height != size.height)
+            .unwrap_or(true);
+        if pos_changed {
+            let _ = window.set_position(tauri::Position::Physical(position));
+        }
+        if size_changed {
+            let _ = window.set_size(tauri::Size::Physical(size));
+        }
+    }
+
+    let _ = window.set_ignore_cursor_events(!interactive);
+    let _ = window.set_focusable(interactive);
+    let _ = window.set_always_on_top(true);
+
+    if show {
+        let _ = window.show();
+        if interactive {
+            let _ = window.set_focus();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            const GWL_EXSTYLE: i32 = -20;
+            const WS_EX_LAYERED: isize = 0x00080000;
+            const WS_EX_TRANSPARENT: isize = 0x00000020;
+            const WS_EX_TOPMOST: isize = 0x00000008;
+            const WS_EX_TOOLWINDOW: isize = 0x00000080;
+            const WS_EX_NOACTIVATE: isize = 0x08000000;
+            const HWND_TOPMOST: isize = -1;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_SHOWWINDOW: u32 = 0x0040;
+            const SWP_NOOWNERZORDER: u32 = 0x0200;
+            const SWP_FRAMECHANGED: u32 = 0x0020;
+
+            extern "system" {
+                fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+                fn SetWindowLongPtrW(
+                    hwnd: *mut std::ffi::c_void,
+                    index: i32,
+                    new_long: isize,
+                ) -> isize;
+                fn SetWindowPos(
+                    hwnd: *mut std::ffi::c_void,
+                    insert_after: *mut std::ffi::c_void,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    flags: u32,
+                ) -> i32;
+            }
+
+            let raw = hwnd.0 as *mut std::ffi::c_void;
+            unsafe {
+                let current_style = GetWindowLongPtrW(raw, GWL_EXSTYLE);
+                let desired_style = if interactive {
+                    (current_style | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW)
+                        & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+                } else {
+                    current_style
+                        | WS_EX_LAYERED
+                        | WS_EX_TRANSPARENT
+                        | WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE
+                };
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+                if !interactive {
+                    flags |= SWP_NOACTIVATE;
+                }
+                if show {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                if desired_style != current_style {
+                    SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
+                    flags |= SWP_FRAMECHANGED;
+                }
+                SetWindowPos(raw, HWND_TOPMOST as *mut std::ffi::c_void, 0, 0, 0, 0, flags);
+            }
+        }
+    }
+}
+
+fn sync_toast_geometry_and_topmost(app: &AppHandle, window: &WebviewWindow, show: bool) {
+    let interactive = app.state::<ToastState>().repositioning.load(Ordering::SeqCst);
+    sync_toast_interactive_style(app, window, interactive, show);
+}
+
 fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("alert-toast") {
         return Ok(existing);
@@ -92,9 +197,7 @@ fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     }
 
     let window = builder.build().map_err(|e| e.to_string())?;
-    let _ = window.set_ignore_cursor_events(true);
-    let _ = window.set_focusable(false);
-    let _ = window.set_always_on_top(true);
+    sync_toast_geometry_and_topmost(app, &window, false);
     Ok(window)
 }
 
@@ -146,6 +249,7 @@ async fn show_overlay_toast(
 
     {
         let state = app.state::<ToastState>();
+        state.generation.fetch_add(1, Ordering::SeqCst);
         let mut pending = state
             .pending
             .lock()
@@ -156,10 +260,17 @@ async fn show_overlay_toast(
     window
         .emit("overlay-toast", payload)
         .map_err(|e| e.to_string())?;
-    window.show().map_err(|e| e.to_string())?;
-    window
-        .set_always_on_top(true)
-        .map_err(|e| e.to_string())?;
+    sync_toast_geometry_and_topmost(&app, &window, true);
+    Ok(())
+}
+
+#[tauri::command]
+async fn keep_overlay_toast_on_top(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("alert-toast") {
+        if window.is_visible().unwrap_or(false) {
+            sync_toast_geometry_and_topmost(&app, &window, false);
+        }
+    }
     Ok(())
 }
 
@@ -174,11 +285,150 @@ async fn take_pending_toast(app: AppHandle) -> Result<Option<serde_json::Value>,
 }
 
 #[tauri::command]
-async fn hide_overlay_toast(app: AppHandle) -> Result<(), String> {
+async fn hide_overlay_toast(app: AppHandle, expected_generation: Option<u64>) -> Result<(), String> {
+    let state = app.state::<ToastState>();
+    if state.repositioning.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Some(gen) = expected_generation {
+        if state.generation.load(Ordering::SeqCst) != gen {
+            return Ok(());
+        }
+    }
     if let Some(window) = app.get_webview_window("alert-toast") {
         window.hide().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn get_toast_generation(app: AppHandle) -> u64 {
+    app.state::<ToastState>().generation.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+async fn start_overlay_reposition(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let window = match app.get_webview_window("alert-toast") {
+        Some(existing) => existing,
+        None => create_toast_window(&app)?,
+    };
+
+    {
+        let state = app.state::<ToastState>();
+        state.repositioning.store(true, Ordering::SeqCst);
+        let mut pending = state
+            .pending_reposition
+            .lock()
+            .map_err(|_| "toast state is unavailable".to_string())?;
+        *pending = Some(payload.clone());
+    }
+
+    sync_toast_interactive_style(&app, &window, true, true);
+    window
+        .emit("overlay-reposition-start", payload)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn take_pending_reposition(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    let state = app.state::<ToastState>();
+    let mut pending = state
+        .pending_reposition
+        .lock()
+        .map_err(|_| "toast state is unavailable".to_string())?;
+    Ok(pending.take())
+}
+
+#[tauri::command]
+async fn finish_overlay_reposition(
+    app: AppHandle,
+    custom_position: Option<serde_json::Value>,
+    has_active_alerts: bool,
+) -> Result<(), String> {
+    {
+        let state = app.state::<ToastState>();
+        state.repositioning.store(false, Ordering::SeqCst);
+        if let Ok(mut pending) = state.pending_reposition.lock() {
+            *pending = None;
+        }
+    }
+
+    if let Some(window) = app.get_webview_window("alert-toast") {
+        sync_toast_interactive_style(&app, &window, false, false);
+        if !has_active_alerts {
+            let _ = window.hide();
+        }
+    }
+
+    if let Some(main_window) = app.get_webview_window("main") {
+        let _ = main_window.emit("overlay-reposition-result", custom_position);
+        let _ = main_window.set_focus();
+    }
+
+    Ok(())
+}
+
+fn is_allowed_youtube_url(url: &str) -> bool {
+    url.starts_with("https://www.youtube.com/") || url.starts_with("https://youtube.com/")
+}
+
+#[tauri::command]
+async fn youtube_fetch_page(url: String) -> Result<String, String> {
+    if !is_allowed_youtube_url(&url) {
+        return Err("Untrusted YouTube URL".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(&url)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Cookie", "SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+999")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response.text().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn youtube_fetch_live_chat(api_key: String, body_json: String) -> Result<String, String> {
+    if api_key.len() < 20
+        || api_key.len() > 80
+        || !api_key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Invalid YouTube API key".to_string());
+    }
+    let url = format!(
+        "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key={}",
+        api_key
+    );
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Origin", "https://www.youtube.com")
+        .body(body_json)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response.text().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -405,6 +655,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(ToastState {
             pending: Mutex::new(None),
+            pending_reposition: Mutex::new(None),
+            repositioning: AtomicBool::new(false),
+            generation: std::sync::atomic::AtomicU64::new(0),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -478,9 +731,16 @@ pub fn run() {
             open_alert_hud,
             set_hud_always_on_top,
             show_overlay_toast,
+            keep_overlay_toast_on_top,
+            get_toast_generation,
             take_pending_toast,
             hide_overlay_toast,
+            start_overlay_reposition,
+            take_pending_reposition,
+            finish_overlay_reposition,
             set_tray_language,
+            youtube_fetch_page,
+            youtube_fetch_live_chat,
             get_update_platform_info,
             install_release_update
         ])

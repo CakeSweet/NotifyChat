@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
+  clampCustomPosition,
+  computePositionFromDrag,
   countUnreadMessages,
   enqueueOverlayAlert,
   filterMessages,
+  getCornerDefaultPosition,
   markMessagesRead,
   mergeAlertSettings,
+  nudgeCustomPosition,
   orderMessages,
   pruneExpiredAlerts,
+  resolveEffectiveOverlayPosition,
   resolveSoundSelection,
   shouldTriggerAlert,
   validateChatMessageInput,
@@ -237,3 +242,112 @@ test('orderMessages orders newest-first without mutating source array', () => {
     ['old', 'new']
   );
 });
+
+test('filterMessages filters by platform with legacy messages defaulting to twitch', () => {
+  const messages: ChatMessage[] = [
+    {
+      id: 'legacy',
+      author: 'OldViewer',
+      text: 'hi',
+      role: 'viewer',
+      tier: 'standard',
+      timestamp: 1000,
+      soundIdUsed: null,
+      read: false,
+    },
+    {
+      id: 'tw',
+      platform: 'twitch',
+      author: 'TwViewer',
+      text: 'pog',
+      role: 'subscriber',
+      tier: 'standard',
+      timestamp: 2000,
+      soundIdUsed: null,
+      read: false,
+    },
+    {
+      id: 'yt',
+      platform: 'youtube',
+      author: 'YtViewer',
+      text: 'super!',
+      role: 'viewer',
+      tier: 'priority',
+      timestamp: 3000,
+      soundIdUsed: null,
+      read: false,
+    },
+  ];
+
+  assert.equal(filterMessages(messages, '', 'all', 'all').length, 3);
+  assert.deepEqual(
+    filterMessages(messages, '', 'all', 'twitch').map((m) => m.id),
+    ['legacy', 'tw']
+  );
+  assert.deepEqual(
+    filterMessages(messages, '', 'all', 'youtube').map((m) => m.id),
+    ['yt']
+  );
+});
+
+test('custom overlay position helpers clamp, map corners, drag, and nudge cleanly', () => {
+  assert.deepEqual(clampCustomPosition({ x: -12, y: 145.67 }), { x: 0, y: 100 });
+  assert.deepEqual(clampCustomPosition({ x: 33.34, y: 66.66 }), { x: 33.3, y: 66.7 });
+  assert.deepEqual(clampCustomPosition({ x: Number.NaN, y: Number.POSITIVE_INFINITY }), {
+    x: 50,
+    y: 50,
+  });
+
+  assert.deepEqual(getCornerDefaultPosition('top-left'), { x: 0, y: 0 });
+  assert.deepEqual(getCornerDefaultPosition('top-right'), { x: 100, y: 0 });
+  assert.deepEqual(getCornerDefaultPosition('bottom-left'), { x: 0, y: 100 });
+  assert.deepEqual(getCornerDefaultPosition('bottom-right'), { x: 100, y: 100 });
+
+  assert.deepEqual(
+    resolveEffectiveOverlayPosition({ position: 'top-right' }),
+    { x: 100, y: 0 }
+  );
+  assert.deepEqual(
+    resolveEffectiveOverlayPosition({
+      position: 'custom',
+      customPosition: { x: 42.5, y: 18 },
+    }),
+    { x: 42.5, y: 18 }
+  );
+
+  // Stage 1000x600, card 200x100 => travel 800x500
+  const draggedCenter = computePositionFromDrag(
+    450,
+    300,
+    50,
+    50,
+    { left: 0, top: 0, width: 1000, height: 600 },
+    { width: 200, height: 100 }
+  );
+  assert.deepEqual(draggedCenter, { x: 50, y: 50 });
+
+  const draggedPastEdge = computePositionFromDrag(
+    1200,
+    -50,
+    20,
+    20,
+    { left: 0, top: 0, width: 1000, height: 600 },
+    { width: 200, height: 100 }
+  );
+  assert.deepEqual(draggedPastEdge, { x: 100, y: 0 });
+
+  assert.deepEqual(nudgeCustomPosition({ x: 96, y: 2 }, 10, -5), { x: 100, y: 0 });
+
+  const mergedCustom = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { position: 'custom', customPosition: { x: 120, y: 24.44 } },
+  });
+  assert.equal(mergedCustom.overlay.position, 'custom');
+  assert.deepEqual(mergedCustom.overlay.customPosition, { x: 100, y: 24.4 });
+
+  const fallbackCustom = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { position: 'custom' },
+  });
+  assert.deepEqual(fallbackCustom.overlay.customPosition, { x: 0, y: 100 });
+});
+
+

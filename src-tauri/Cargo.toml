@@ -1,6 +1,6 @@
 [package]
 name = "notifychat"
-version = "0.1.6"
+version = "0.1.7"
 description = "Private Twitch chat alert monitor with custom sound cues and screen popups"
 authors = ["NotifyChat"]
 edition = "2021"

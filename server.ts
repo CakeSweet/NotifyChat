@@ -33,6 +33,16 @@ import {
   sanitizeEmoteSpans,
   type TwitchEmoteSpan,
 } from './src/shared/twitchEmotes.ts';
+import {
+  extractLiveChatBootstrap,
+  extractVideoInfoFromHtml,
+  isAllowedYouTubeApiKey,
+  isAllowedYouTubePageUrl,
+  normalizeYouTubeTarget,
+  parseLiveChatResponse,
+  type YouTubeStatus,
+} from './src/shared/youtubeLive.ts';
+import type { ChatPlatform } from './src/shared/chatLogic.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -43,6 +53,7 @@ interface PersistedState {
   messages: ChatMessage[];
   settings: AlertSettings;
   twitchChannel: string;
+  youtubeInput: string;
 }
 
 function sanitizeCustomSounds(sounds: unknown): CustomSound[] {
@@ -84,7 +95,8 @@ function loadState(): PersistedState {
           })
         : DEFAULT_SETTINGS;
       const twitchChannel = typeof parsed.twitchChannel === 'string' ? parsed.twitchChannel : '';
-      return { messages, settings, twitchChannel };
+      const youtubeInput = typeof parsed.youtubeInput === 'string' ? parsed.youtubeInput : '';
+      return { messages, settings, twitchChannel, youtubeInput };
     }
   } catch (err) {
     console.warn('Failed to load persisted state, starting fresh:', err);
@@ -93,6 +105,7 @@ function loadState(): PersistedState {
     messages: [...INITIAL_SEED_MESSAGES],
     settings: { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } },
     twitchChannel: '',
+    youtubeInput: '',
   };
 }
 
@@ -137,6 +150,16 @@ async function startServer(): Promise<void> {
     channel: state.twitchChannel,
   };
 
+  let youtubePollTimer: ReturnType<typeof setTimeout> | null = null;
+  let youtubeRunToken = 0;
+  let youtubeSeenIds = new Set<string>();
+  let youtubeStatus: YouTubeStatus = {
+    state: 'disconnected',
+    input: state.youtubeInput,
+    channelTitle: '',
+    videoId: '',
+  };
+
   const broadcast = (event: WsServerEvent): void => {
     const payload = JSON.stringify(event);
     for (const client of wss.clients) {
@@ -151,6 +174,11 @@ async function startServer(): Promise<void> {
     broadcast({ type: 'twitch:status', status: twitchStatus });
   };
 
+  const setYouTubeStatus = (next: YouTubeStatus): void => {
+    youtubeStatus = next;
+    broadcast({ type: 'youtube:status', status: youtubeStatus });
+  };
+
   const broadcastPresence = (): void => {
     broadcast({
       type: 'presence:count',
@@ -158,13 +186,17 @@ async function startServer(): Promise<void> {
     });
   };
 
+  const normalizePlatform = (raw: unknown): ChatPlatform =>
+    raw === 'youtube' ? 'youtube' : 'twitch';
+
   const createAndBroadcastMessage = (
     authorRaw: string,
     textRaw: string,
     roleRaw?: unknown,
     tierRaw?: unknown,
     emotesRaw?: unknown,
-    bitsRaw?: unknown
+    bitsRaw?: unknown,
+    platformRaw?: unknown
   ): { ok: true; message: ChatMessage; alert: OverlayAlertItem | null } | { ok: false; error: string } => {
     const validation = validateChatMessageInput(authorRaw, textRaw);
     if (!validation.valid) {
@@ -173,6 +205,7 @@ async function startServer(): Promise<void> {
 
     const now = Date.now();
     const role = normalizeRole(roleRaw);
+    const platform = normalizePlatform(platformRaw);
     const bits = sanitizeBits(bitsRaw);
     const emotes: TwitchEmoteSpan[] = sanitizeEmoteSpans(emotesRaw);
     const tier = normalizeTier(tierRaw ?? (bits > 0 ? 'priority' : 'standard'));
@@ -192,6 +225,7 @@ async function startServer(): Promise<void> {
       timestamp: now,
       soundIdUsed: alertDecision.soundId,
       read: false,
+      platform,
     };
     if (emotes.length > 0) {
       message.emotes = emotes;
@@ -215,6 +249,7 @@ async function startServer(): Promise<void> {
         soundId: alertDecision.soundId,
         createdAt: now,
         expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+        platform,
       };
       if (message.emotes) {
         alert.emotes = message.emotes;
@@ -321,7 +356,8 @@ async function startServer(): Promise<void> {
             parsed.role,
             parsed.isHighlighted ? 'priority' : 'standard',
             parsed.emotes,
-            parsed.bits
+            parsed.bits,
+            'twitch'
           );
         }
       }
@@ -363,6 +399,220 @@ async function startServer(): Promise<void> {
   // Resume persisted Twitch channel if one was configured previously
   if (state.twitchChannel) {
     connectToTwitch(state.twitchChannel);
+  }
+
+  const YT_HEADERS = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Cookie: 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+999',
+  };
+
+  const disconnectYouTube = (clearInput = true): void => {
+    youtubeRunToken += 1;
+    if (youtubePollTimer) {
+      clearTimeout(youtubePollTimer);
+      youtubePollTimer = null;
+    }
+    youtubeSeenIds.clear();
+    if (clearInput) {
+      state.youtubeInput = '';
+      persistState();
+    }
+    setYouTubeStatus({
+      state: 'disconnected',
+      input: state.youtubeInput,
+      channelTitle: '',
+      videoId: '',
+    });
+  };
+
+  const connectToYouTube = (rawInput: string): { ok: true } | { ok: false; error: string } => {
+    const normalized = normalizeYouTubeTarget(rawInput);
+    if (normalized.valid === false) {
+      return { ok: false, error: normalized.error };
+    }
+
+    disconnectYouTube(false);
+    const runToken = youtubeRunToken;
+    state.youtubeInput = normalized.input;
+    persistState();
+
+    setYouTubeStatus({
+      state: 'connecting',
+      input: normalized.input,
+      channelTitle: normalized.canonicalLabel,
+      videoId: normalized.directVideoId ?? '',
+    });
+
+    const isStale = () => runToken !== youtubeRunToken;
+
+    const runConnect = async () => {
+      try {
+        if (!isAllowedYouTubePageUrl(normalized.pageUrl)) {
+          throw new Error('Untrusted YouTube URL.');
+        }
+
+        let videoId = normalized.directVideoId ?? null;
+        let channelTitle = normalized.canonicalLabel;
+
+        const pageRes = await fetch(normalized.pageUrl, { headers: YT_HEADERS });
+        if (!pageRes.ok) {
+          throw new Error(`YouTube returned HTTP ${pageRes.status}.`);
+        }
+        const pageHtml = await pageRes.text();
+        if (isStale()) return;
+
+        const info = extractVideoInfoFromHtml(pageHtml);
+        if (info.channelTitle) channelTitle = info.channelTitle;
+        if (!videoId) videoId = info.videoId;
+
+        if (!videoId || (!normalized.directVideoId && !info.isLive)) {
+          const tr = getTranslations(state.settings.language);
+          setYouTubeStatus({
+            state: 'error',
+            input: normalized.input,
+            channelTitle,
+            videoId: '',
+            error: tr.youtube.noLiveStreamError,
+          });
+          return;
+        }
+
+        const chatPageUrl = `https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(videoId)}`;
+        const chatRes = await fetch(chatPageUrl, { headers: YT_HEADERS });
+        if (!chatRes.ok) {
+          throw new Error(`Live chat page returned HTTP ${chatRes.status}.`);
+        }
+        const chatHtml = await chatRes.text();
+        if (isStale()) return;
+
+        const bootstrap = extractLiveChatBootstrap(chatHtml);
+        if (!bootstrap || !isAllowedYouTubeApiKey(bootstrap.apiKey)) {
+          const tr = getTranslations(state.settings.language);
+          setYouTubeStatus({
+            state: 'error',
+            input: normalized.input,
+            channelTitle,
+            videoId,
+            error: tr.youtube.noLiveStreamError,
+          });
+          return;
+        }
+
+        let continuation: string | null = bootstrap.continuation;
+        let isFirstPoll = true;
+        let consecutiveErrors = 0;
+
+        setYouTubeStatus({
+          state: 'connected',
+          input: normalized.input,
+          channelTitle,
+          videoId,
+        });
+
+        const pollNext = async () => {
+          if (isStale() || !continuation) return;
+          try {
+            const apiUrl = `https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key=${encodeURIComponent(bootstrap.apiKey)}`;
+            const bodyJson = JSON.stringify({
+              context: {
+                client: {
+                  clientName: 'WEB',
+                  clientVersion: bootstrap.clientVersion,
+                },
+              },
+              continuation,
+            });
+            const pollRes = await fetch(apiUrl, {
+              method: 'POST',
+              headers: {
+                ...YT_HEADERS,
+                'Content-Type': 'application/json',
+                Origin: 'https://www.youtube.com',
+              },
+              body: bodyJson,
+            });
+            if (!pollRes.ok) {
+              throw new Error(`HTTP ${pollRes.status}`);
+            }
+            const json = await pollRes.json();
+            if (isStale()) return;
+
+            consecutiveErrors = 0;
+            const parsed = parseLiveChatResponse(json);
+            continuation = parsed.continuation;
+
+            for (const msg of parsed.messages) {
+              if (youtubeSeenIds.has(msg.id)) continue;
+              youtubeSeenIds.add(msg.id);
+              if (youtubeSeenIds.size > 500) {
+                const oldest = youtubeSeenIds.values().next().value;
+                if (oldest) youtubeSeenIds.delete(oldest);
+              }
+              if (!isFirstPoll) {
+                createAndBroadcastMessage(
+                  msg.author,
+                  msg.text,
+                  msg.role,
+                  msg.tier,
+                  msg.emotes,
+                  0,
+                  'youtube'
+                );
+              }
+            }
+            isFirstPoll = false;
+
+            if (!continuation) {
+              const tr = getTranslations(state.settings.language);
+              setYouTubeStatus({
+                state: 'error',
+                input: normalized.input,
+                channelTitle,
+                videoId,
+                error: tr.youtube.noLiveStreamError,
+              });
+              return;
+            }
+
+            youtubePollTimer = setTimeout(() => void pollNext(), parsed.timeoutMs);
+          } catch (err) {
+            if (isStale()) return;
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 5) {
+              setYouTubeStatus({
+                state: 'error',
+                input: normalized.input,
+                channelTitle,
+                videoId,
+                error: err instanceof Error ? err.message : 'YouTube chat polling failed.',
+              });
+              return;
+            }
+            youtubePollTimer = setTimeout(() => void pollNext(), 3500);
+          }
+        };
+
+        void pollNext();
+      } catch (err) {
+        if (isStale()) return;
+        setYouTubeStatus({
+          state: 'error',
+          input: normalized.input,
+          channelTitle: normalized.canonicalLabel,
+          videoId: normalized.directVideoId ?? '',
+          error: err instanceof Error ? err.message : 'Failed to connect to YouTube live chat.',
+        });
+      }
+    };
+
+    void runConnect();
+    return { ok: true };
+  };
+
+  if (state.youtubeInput) {
+    connectToYouTube(state.youtubeInput);
   }
 
   const triggerTestAlert = (authorRaw?: string, textRaw?: string, tierRaw?: unknown): OverlayAlertItem => {
@@ -409,6 +659,7 @@ async function startServer(): Promise<void> {
       soundId,
       createdAt: now,
       expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      platform: found.platform === 'youtube' ? 'youtube' : 'twitch',
     };
     if (found.emotes && found.emotes.length > 0) {
       alert.emotes = found.emotes;
@@ -439,6 +690,7 @@ async function startServer(): Promise<void> {
       settings: state.settings,
       connectedCount: wss.clients.size,
       twitchStatus,
+      youtubeStatus,
     };
     ws.send(JSON.stringify(initPayload));
     broadcastPresence();
@@ -499,6 +751,16 @@ async function startServer(): Promise<void> {
             disconnectTwitch(true);
             break;
           }
+          case 'youtube:connect': {
+            if (typeof event.input === 'string') {
+              connectToYouTube(event.input);
+            }
+            break;
+          }
+          case 'youtube:disconnect': {
+            disconnectYouTube(true);
+            break;
+          }
         }
       } catch (err) {
         console.warn('Invalid WS message ignored:', err);
@@ -512,7 +774,7 @@ async function startServer(): Promise<void> {
 
   // REST API routes
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, connectedCount: wss.clients.size, twitchStatus });
+    res.json({ ok: true, connectedCount: wss.clients.size, twitchStatus, youtubeStatus });
   });
 
   app.get('/api/state', (_req, res) => {
@@ -521,6 +783,7 @@ async function startServer(): Promise<void> {
       settings: state.settings,
       connectedCount: wss.clients.size,
       twitchStatus,
+      youtubeStatus,
     });
   });
 
@@ -540,6 +803,22 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, status: twitchStatus });
   });
 
+  app.post('/api/youtube/connect', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const inputRaw = typeof body.input === 'string' ? body.input : '';
+    const result = connectToYouTube(inputRaw);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, status: youtubeStatus });
+  });
+
+  app.post('/api/youtube/disconnect', (_req, res) => {
+    disconnectYouTube(true);
+    res.json({ ok: true, status: youtubeStatus });
+  });
+
   app.post('/api/messages', (req, res) => {
     const body = req.body as Record<string, unknown>;
     const result = createAndBroadcastMessage(
@@ -548,7 +827,8 @@ async function startServer(): Promise<void> {
       body?.role,
       body?.tier,
       body?.emotes,
-      body?.bits
+      body?.bits,
+      body?.platform
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });

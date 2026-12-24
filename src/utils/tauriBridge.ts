@@ -82,3 +82,62 @@ export async function syncTauriTrayLanguage(language: AppLanguage): Promise<void
     // Ignore outside Tauri desktop runtime
   }
 }
+
+export async function keepTauriOverlayToastOnTop(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('keep_overlay_toast_on_top');
+  } catch {
+    // Ignore outside Tauri desktop runtime
+  }
+}
+
+export interface OverlayRepositionPayload {
+  config: OverlayConfig;
+  language: AppLanguage;
+  appTheme?: AppTheme;
+}
+
+export async function startTauriOverlayReposition(
+  payload: OverlayRepositionPayload
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('start_overlay_reposition', { payload });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function finishTauriOverlayReposition(
+  customPosition: { x: number; y: number } | null,
+  hasActiveAlerts: boolean
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('finish_overlay_reposition', {
+      customPosition,
+      hasActiveAlerts,
+    });
+  } catch {
+    // Ignore outside Tauri desktop runtime
+  }
+}
+
+export async function fetchTauriYouTubePage(url: string): Promise<string> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('youtube_fetch_page', { url });
+}
+
+export async function fetchTauriYouTubeLiveChat(
+  apiKey: string,
+  bodyJson: string
+): Promise<string> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('youtube_fetch_live_chat', { apiKey, bodyJson });
+}
+

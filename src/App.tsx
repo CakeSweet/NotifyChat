@@ -3,11 +3,13 @@ import { BellRing, Check, Pin, Trash2 } from 'lucide-react';
 import { ChatFeedPanel } from './components/ChatFeedPanel';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { OverlayRenderer } from './components/OverlayRenderer';
+import { OverlayRepositionMode } from './components/OverlayRepositionMode';
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
 import { ToastOverlay } from './components/ToastOverlay';
-import { TwitchConnectBar } from './components/TwitchConnectBar';
+import { PlatformIcon } from './components/PlatformIcon';
 import { RichChatText, BitsBadge } from './components/RichChatText';
+import { StreamConnectPanel } from './components/StreamConnectPanel';
 import { UpdateButton } from './components/UpdateButton';
 import { useNotifyChatClient } from './hooks/useNotifyChatClient';
 import {
@@ -17,12 +19,14 @@ import {
   type AppLanguage,
   type AppTheme,
   type AppView,
+  type CustomOverlayPosition,
 } from './shared/chatLogic';
 import { getTranslations } from './shared/i18n';
 import {
   openTauriAlertHudWindow,
   setTauriHudAlwaysOnTop,
   showTauriOverlayToast,
+  startTauriOverlayReposition,
   syncTauriTrayLanguage,
   syncTauriWindowBackground,
 } from './utils/tauriBridge';
@@ -49,6 +53,7 @@ export default function App() {
 function NotifyChatApp() {
   const [view, setView] = useState<AppView>(() => parseViewFromLocation());
   const [hudPinned, setHudPinned] = useState<boolean>(false);
+  const [isRepositioning, setIsRepositioning] = useState<boolean>(false);
   const hudListRef = useRef<HTMLDivElement | null>(null);
   const isOverlayMode = view === 'overlay';
 
@@ -60,6 +65,7 @@ function NotifyChatApp() {
     connectedCount,
     connectionStatus,
     twitchStatus,
+    youtubeStatus,
     loading,
     audioUnlocked,
     lastAlertNotice,
@@ -68,6 +74,8 @@ function NotifyChatApp() {
     previewSound,
     connectTwitch,
     disconnectTwitch,
+    connectYouTube,
+    disconnectYouTube,
     deleteMessage,
     clearMessages,
     markAsRead,
@@ -107,12 +115,13 @@ function NotifyChatApp() {
   useEffect(() => {
     if (!isTauriDesktop || isOverlayMode) return;
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenTray: (() => void) | undefined;
+    let unlistenReposition: (() => void) | undefined;
 
     void (async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
-        const cleanup = await listen('notifychat://minimized-to-tray', () => {
+        const cleanupTray = await listen('notifychat://minimized-to-tray', () => {
           const current = settingsRef.current;
           const currentTr = getTranslations(current.language);
           const now = Date.now();
@@ -139,10 +148,25 @@ function NotifyChatApp() {
             appTheme: current.appTheme,
           });
         });
+        const cleanupReposition = await listen<CustomOverlayPosition | null>(
+          'overlay-reposition-result',
+          (event) => {
+            if (event.payload && typeof event.payload.x === 'number' && typeof event.payload.y === 'number') {
+              void updateSettings({
+                overlay: {
+                  position: 'custom',
+                  customPosition: event.payload,
+                },
+              });
+            }
+          }
+        );
         if (disposed) {
-          cleanup();
+          cleanupTray();
+          cleanupReposition();
         } else {
-          unlisten = cleanup;
+          unlistenTray = cleanupTray;
+          unlistenReposition = cleanupReposition;
         }
       } catch {
         // Ignore outside Tauri runtime
@@ -151,9 +175,44 @@ function NotifyChatApp() {
 
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenTray?.();
+      unlistenReposition?.();
     };
-  }, [isTauriDesktop, isOverlayMode]);
+  }, [isTauriDesktop, isOverlayMode, updateSettings]);
+
+  const handleStartReposition = useCallback(() => {
+    if (isTauriDesktop) {
+      const current = settingsRef.current;
+      void startTauriOverlayReposition({
+        config: current.overlay,
+        language: current.language,
+        appTheme: current.appTheme,
+      }).then((started) => {
+        if (!started) {
+          setIsRepositioning(true);
+        }
+      });
+      return;
+    }
+    setIsRepositioning(true);
+  }, [isTauriDesktop]);
+
+  const handleConfirmReposition = useCallback(
+    (nextPos: CustomOverlayPosition) => {
+      setIsRepositioning(false);
+      void updateSettings({
+        overlay: {
+          position: 'custom',
+          customPosition: nextPos,
+        },
+      });
+    },
+    [updateSettings]
+  );
+
+  const handleCancelReposition = useCallback(() => {
+    setIsRepositioning(false);
+  }, []);
 
   useEffect(() => {
     let hideTimer: number | null = null;
@@ -301,8 +360,15 @@ function NotifyChatApp() {
               ·
             </span>
             <span className="text-slate-300">
-              {twitchStatus.state === 'connected'
-                ? `#${twitchStatus.channel}`
+              {twitchStatus.state === 'connected' || youtubeStatus.state === 'connected'
+                ? [
+                    twitchStatus.state === 'connected' ? `#${twitchStatus.channel}` : '',
+                    youtubeStatus.state === 'connected'
+                      ? `YT: ${youtubeStatus.channelTitle || youtubeStatus.input}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
                 : twitchStatus.state === 'connecting'
                   ? tr.hud.connectingTo(twitchStatus.channel)
                   : tr.hud.twitchDisconnected}
@@ -412,6 +478,10 @@ function NotifyChatApp() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <PlatformIcon
+                          platform={msg.platform === 'youtube' ? 'youtube' : 'twitch'}
+                          className="h-3.5 w-3.5"
+                        />
                         <span className="font-display text-sm font-semibold text-slate-100">
                           {msg.author}
                         </span>
@@ -683,11 +753,14 @@ function NotifyChatApp() {
       </div>
 
       <main className="mx-auto max-w-[1360px] px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
-        <TwitchConnectBar
+        <StreamConnectPanel
           twitchStatus={twitchStatus}
+          youtubeStatus={youtubeStatus}
           language={settings.language}
-          onConnect={connectTwitch}
-          onDisconnect={disconnectTwitch}
+          onConnectTwitch={connectTwitch}
+          onDisconnectTwitch={disconnectTwitch}
+          onConnectYouTube={connectYouTube}
+          onDisconnectYouTube={disconnectYouTube}
         />
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -696,6 +769,7 @@ function NotifyChatApp() {
               messages={messages}
               unreadCount={unreadCount}
               twitchStatus={twitchStatus}
+              youtubeStatus={youtubeStatus}
               loading={loading}
               language={settings.language}
               onDeleteMessage={deleteMessage}
@@ -711,6 +785,7 @@ function NotifyChatApp() {
               settings={settings}
               onUpdateOverlay={(patch) => updateSettings({ overlay: patch })}
               onUpdateSettings={updateSettings}
+              onStartReposition={handleStartReposition}
             />
 
             <SoundAlertPanel
@@ -724,12 +799,24 @@ function NotifyChatApp() {
         </div>
       </main>
 
-      {!isTauriDesktop && settings.overlay.showOnConsoleScreen && activeAlerts.length > 0 && (
-        <OverlayRenderer
-          alerts={activeAlerts}
+      {!isTauriDesktop &&
+        !isRepositioning &&
+        settings.overlay.showOnConsoleScreen &&
+        activeAlerts.length > 0 && (
+          <OverlayRenderer
+            alerts={activeAlerts}
+            config={settings.overlay}
+            language={settings.language}
+            fixed
+          />
+        )}
+
+      {isRepositioning && (
+        <OverlayRepositionMode
           config={settings.overlay}
           language={settings.language}
-          fixed
+          onConfirm={handleConfirmReposition}
+          onCancel={handleCancelReposition}
         />
       )}
     </div>

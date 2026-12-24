@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Move } from 'lucide-react';
 import type {
   AlertSettings,
   AlertSettingsPatch,
@@ -12,6 +13,7 @@ interface OverlayStudioPanelProps {
   settings: AlertSettings;
   onUpdateOverlay: (patch: Partial<OverlayConfig>) => Promise<void>;
   onUpdateSettings: (patch: AlertSettingsPatch) => Promise<void>;
+  onStartReposition?: () => void;
 }
 
 const POSITION_VALUES: OverlayPosition[] = [
@@ -31,6 +33,7 @@ export function OverlayStudioPanel({
   settings,
   onUpdateOverlay,
   onUpdateSettings,
+  onStartReposition,
 }: OverlayStudioPanelProps) {
   const [desktopNoticeError, setDesktopNoticeError] = useState<string | null>(null);
   const tr = getTranslations(settings.language);
@@ -135,25 +138,50 @@ export function OverlayStudioPanel({
           </span>
           <div
             data-testid="corner-position-grid"
-            className="mx-auto max-w-[300px] rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] p-2 grid grid-cols-2 gap-2"
+            className="mx-auto max-w-[300px] rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] p-2 space-y-2"
           >
-            {POSITION_VALUES.map((pos) => {
-              const active = settings.overlay.position === pos;
-              return (
-                <button
-                  key={pos}
-                  type="button"
-                  onClick={() => void onUpdateOverlay({ position: pos })}
-                  className={`flex items-center justify-center rounded-md border px-3 py-3 text-center text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
-                      : 'border-[var(--app-border)] bg-[var(--app-surface)] text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {tr.overlayStudio.positions[pos]}
-                </button>
-              );
-            })}
+            <div className="grid grid-cols-2 gap-2">
+              {POSITION_VALUES.map((pos) => {
+                const active = settings.overlay.position === pos;
+                return (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() => void onUpdateOverlay({ position: pos })}
+                    className={`flex items-center justify-center rounded-md border px-3 py-3 text-center text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
+                        : 'border-[var(--app-border)] bg-[var(--app-surface)] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tr.overlayStudio.positions[pos]}
+                  </button>
+                );
+              })}
+            </div>
+
+            {onStartReposition && (
+              <button
+                type="button"
+                data-testid="reposition-open-btn"
+                onClick={onStartReposition}
+                className={`flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
+                  settings.overlay.position === 'custom'
+                    ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)]'
+                    : 'border-[var(--app-border)] bg-[var(--app-surface)] text-slate-300 hover:border-[var(--app-accent-border)]/60 hover:text-slate-100'
+                }`}
+              >
+                <Move className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {settings.overlay.position === 'custom' && settings.overlay.customPosition
+                    ? `${tr.overlayStudio.repositionBtn} · ${tr.overlayStudio.customPositionActive(
+                        settings.overlay.customPosition.x,
+                        settings.overlay.customPosition.y
+                      )}`
+                    : tr.overlayStudio.repositionBtn}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 

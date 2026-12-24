@@ -24,6 +24,21 @@ import {
 } from '../shared/twitchIrc';
 import { getTranslations } from '../shared/i18n';
 import type { TwitchEmoteSpan } from '../shared/twitchEmotes';
+import type { ChatPlatform } from '../shared/chatLogic';
+import {
+  extractLiveChatBootstrap,
+  extractVideoInfoFromHtml,
+  isAllowedYouTubeApiKey,
+  isAllowedYouTubePageUrl,
+  normalizeYouTubeTarget,
+  parseLiveChatResponse,
+  type YouTubeStatus,
+} from '../shared/youtubeLive';
+import {
+  fetchTauriYouTubeLiveChat,
+  fetchTauriYouTubePage,
+  isTauriRuntime,
+} from './tauriBridge';
 
 const STORAGE_KEY = 'notifychat.standalone.v1';
 const CHANNEL_NAME = 'notifychat-standalone-sync';
@@ -33,6 +48,7 @@ interface PersistedStandaloneState {
   messages: ChatMessage[];
   settings: AlertSettings;
   twitchChannel: string;
+  youtubeInput: string;
 }
 
 function makeId(): string {
@@ -79,7 +95,8 @@ function loadStandaloneState(): PersistedStandaloneState {
           })
         : { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } };
       const twitchChannel = typeof parsed.twitchChannel === 'string' ? parsed.twitchChannel : '';
-      return { messages, settings, twitchChannel };
+      const youtubeInput = typeof parsed.youtubeInput === 'string' ? parsed.youtubeInput : '';
+      return { messages, settings, twitchChannel, youtubeInput };
     }
   } catch {
     // Fallback to clean state
@@ -88,6 +105,7 @@ function loadStandaloneState(): PersistedStandaloneState {
     messages: [...INITIAL_SEED_MESSAGES],
     settings: { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } },
     twitchChannel: '',
+    youtubeInput: '',
   };
 }
 
@@ -103,7 +121,7 @@ export type StandaloneSyncEnvelope =
   | { kind: 'server-event'; event: WsServerEvent; senderId: string }
   | { kind: 'client-command'; event: WsClientEvent; senderId: string }
   | { kind: 'ping-presence'; senderId: string }
-  | { kind: 'pong-presence'; senderId: string; twitchStatus: TwitchStatus }
+  | { kind: 'pong-presence'; senderId: string; twitchStatus: TwitchStatus; youtubeStatus: YouTubeStatus }
   | { kind: 'bye-presence'; senderId: string };
 
 export interface StandaloneController {
@@ -111,10 +129,13 @@ export interface StandaloneController {
     messages: ChatMessage[];
     settings: AlertSettings;
     twitchStatus: TwitchStatus;
+    youtubeStatus: YouTubeStatus;
     connectedCount: number;
   };
   connectTwitch: (channelRaw: string) => { ok: boolean; error?: string };
   disconnectTwitch: () => void;
+  connectYouTube: (inputRaw: string) => { ok: boolean; error?: string };
+  disconnectYouTube: () => void;
   deleteMessage: (messageId: string) => void;
   clearMessages: () => void;
   markAsRead: (messageId?: string) => void;
@@ -138,6 +159,15 @@ export function createStandaloneController(
     state: 'disconnected',
     channel: state.twitchChannel,
   };
+  let youtubePollTimer: number | null = null;
+  let youtubeRunToken = 0;
+  const youtubeSeenIds = new Set<string>();
+  let youtubeStatus: YouTubeStatus = {
+    state: 'disconnected',
+    input: state.youtubeInput,
+    channelTitle: '',
+    videoId: '',
+  };
   const knownPeers = new Set<string>([instanceId]);
 
   const channel: BroadcastChannel | null =
@@ -157,6 +187,11 @@ export function createStandaloneController(
   const setTwitchStatus = (next: TwitchStatus) => {
     twitchStatus = next;
     emitLocalAndPeers({ type: 'twitch:status', status: twitchStatus });
+  };
+
+  const setYouTubeStatus = (next: YouTubeStatus) => {
+    youtubeStatus = next;
+    emitLocalAndPeers({ type: 'youtube:status', status: youtubeStatus });
   };
 
   const disconnectTwitch = (clearChannel = true) => {
@@ -194,7 +229,8 @@ export function createStandaloneController(
     role: ChatRole,
     tier: AlertTier,
     emotes?: TwitchEmoteSpan[],
-    bits?: number
+    bits?: number,
+    platform: ChatPlatform = 'twitch'
   ) => {
     const validation = validateChatMessageInput(authorRaw, textRaw);
     if (!validation.valid) return;
@@ -216,6 +252,7 @@ export function createStandaloneController(
       timestamp: now,
       soundIdUsed: alertDecision.soundId,
       read: false,
+      platform,
     };
     if (emotes && emotes.length > 0) {
       message.emotes = emotes;
@@ -238,6 +275,7 @@ export function createStandaloneController(
         soundId: alertDecision.soundId,
         createdAt: now,
         expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+        platform,
       };
       if (message.emotes) {
         alert.emotes = message.emotes;
@@ -336,7 +374,8 @@ export function createStandaloneController(
             parsed.role,
             parsed.isHighlighted ? 'priority' : 'standard',
             parsed.emotes,
-            parsed.bits
+            parsed.bits,
+            'twitch'
           );
         }
       }
@@ -377,6 +416,203 @@ export function createStandaloneController(
         });
       }
     };
+
+    return { ok: true };
+  };
+
+  const disconnectYouTube = (clearInput = true) => {
+    youtubeRunToken += 1;
+    if (youtubePollTimer !== null) {
+      window.clearTimeout(youtubePollTimer);
+      youtubePollTimer = null;
+    }
+    youtubeSeenIds.clear();
+    if (clearInput) {
+      state.youtubeInput = '';
+      saveStandaloneState(state);
+    }
+    setYouTubeStatus({
+      state: 'disconnected',
+      input: state.youtubeInput,
+      channelTitle: '',
+      videoId: '',
+    });
+  };
+
+  const connectYouTube = (rawInput: string): { ok: boolean; error?: string } => {
+    const normalized = normalizeYouTubeTarget(rawInput);
+    if (normalized.valid === false) {
+      return { ok: false, error: normalized.error };
+    }
+
+    if (viewRole === 'overlay') {
+      channel?.postMessage({
+        kind: 'client-command',
+        event: { type: 'youtube:connect', input: normalized.input },
+        senderId: instanceId,
+      } satisfies StandaloneSyncEnvelope);
+      return { ok: true };
+    }
+
+    if (!isTauriRuntime()) {
+      return {
+        ok: false,
+        error: 'YouTube live chat requires the desktop app or server mode.',
+      };
+    }
+
+    disconnectYouTube(false);
+    const runToken = youtubeRunToken;
+    state.youtubeInput = normalized.input;
+    saveStandaloneState(state);
+
+    setYouTubeStatus({
+      state: 'connecting',
+      input: normalized.input,
+      channelTitle: normalized.canonicalLabel,
+      videoId: normalized.directVideoId ?? '',
+    });
+
+    const isStale = () => runToken !== youtubeRunToken;
+
+    void (async () => {
+      try {
+        if (!isAllowedYouTubePageUrl(normalized.pageUrl)) {
+          throw new Error('Untrusted YouTube URL.');
+        }
+
+        let videoId = normalized.directVideoId ?? null;
+        let channelTitle = normalized.canonicalLabel;
+
+        const pageHtml = await fetchTauriYouTubePage(normalized.pageUrl);
+        if (isStale()) return;
+
+        const info = extractVideoInfoFromHtml(pageHtml);
+        if (info.channelTitle) channelTitle = info.channelTitle;
+        if (!videoId) videoId = info.videoId;
+
+        if (!videoId || (!normalized.directVideoId && !info.isLive)) {
+          const tr = getTranslations(state.settings.language);
+          setYouTubeStatus({
+            state: 'error',
+            input: normalized.input,
+            channelTitle,
+            videoId: '',
+            error: tr.youtube.noLiveStreamError,
+          });
+          return;
+        }
+
+        const chatPageUrl = `https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(videoId)}`;
+        const chatHtml = await fetchTauriYouTubePage(chatPageUrl);
+        if (isStale()) return;
+
+        const bootstrap = extractLiveChatBootstrap(chatHtml);
+        if (!bootstrap || !isAllowedYouTubeApiKey(bootstrap.apiKey)) {
+          const tr = getTranslations(state.settings.language);
+          setYouTubeStatus({
+            state: 'error',
+            input: normalized.input,
+            channelTitle,
+            videoId,
+            error: tr.youtube.noLiveStreamError,
+          });
+          return;
+        }
+
+        let continuation: string | null = bootstrap.continuation;
+        let isFirstPoll = true;
+        let consecutiveErrors = 0;
+
+        setYouTubeStatus({
+          state: 'connected',
+          input: normalized.input,
+          channelTitle,
+          videoId,
+        });
+
+        const pollNext = async () => {
+          if (isStale() || !continuation) return;
+          try {
+            const bodyJson = JSON.stringify({
+              context: {
+                client: {
+                  clientName: 'WEB',
+                  clientVersion: bootstrap.clientVersion,
+                },
+              },
+              continuation,
+            });
+            const rawJson = await fetchTauriYouTubeLiveChat(bootstrap.apiKey, bodyJson);
+            if (isStale()) return;
+
+            consecutiveErrors = 0;
+            const parsed = parseLiveChatResponse(JSON.parse(rawJson));
+            continuation = parsed.continuation;
+
+            for (const msg of parsed.messages) {
+              if (youtubeSeenIds.has(msg.id)) continue;
+              youtubeSeenIds.add(msg.id);
+              if (youtubeSeenIds.size > 500) {
+                const oldest = youtubeSeenIds.values().next().value;
+                if (oldest) youtubeSeenIds.delete(oldest);
+              }
+              if (!isFirstPoll) {
+                pushMessage(
+                  msg.author,
+                  msg.text,
+                  msg.role,
+                  msg.tier,
+                  msg.emotes,
+                  0,
+                  'youtube'
+                );
+              }
+            }
+            isFirstPoll = false;
+
+            if (!continuation) {
+              const tr = getTranslations(state.settings.language);
+              setYouTubeStatus({
+                state: 'error',
+                input: normalized.input,
+                channelTitle,
+                videoId,
+                error: tr.youtube.noLiveStreamError,
+              });
+              return;
+            }
+
+            youtubePollTimer = window.setTimeout(() => void pollNext(), parsed.timeoutMs);
+          } catch (err) {
+            if (isStale()) return;
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 5) {
+              setYouTubeStatus({
+                state: 'error',
+                input: normalized.input,
+                channelTitle,
+                videoId,
+                error: err instanceof Error ? err.message : 'YouTube chat polling failed.',
+              });
+              return;
+            }
+            youtubePollTimer = window.setTimeout(() => void pollNext(), 3500);
+          }
+        };
+
+        void pollNext();
+      } catch (err) {
+        if (isStale()) return;
+        setYouTubeStatus({
+          state: 'error',
+          input: normalized.input,
+          channelTitle: normalized.canonicalLabel,
+          videoId: normalized.directVideoId ?? '',
+          error: err instanceof Error ? err.message : 'Failed to connect to YouTube live chat.',
+        });
+      }
+    })();
 
     return { ok: true };
   };
@@ -442,6 +678,7 @@ export function createStandaloneController(
       soundId,
       createdAt: now,
       expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      platform: found.platform === 'youtube' ? 'youtube' : 'twitch',
     };
     if (found.emotes && found.emotes.length > 0) {
       alert.emotes = found.emotes;
@@ -475,12 +712,14 @@ export function createStandaloneController(
           kind: 'pong-presence',
           senderId: instanceId,
           twitchStatus,
+          youtubeStatus,
         } satisfies StandaloneSyncEnvelope);
       } else if (msg.kind === 'pong-presence') {
         knownPeers.add(msg.senderId);
         onServerEvent({ type: 'presence:count', connectedCount: knownPeers.size });
         if (viewRole === 'overlay') {
           onServerEvent({ type: 'twitch:status', status: msg.twitchStatus });
+          onServerEvent({ type: 'youtube:status', status: msg.youtubeStatus });
         }
       } else if (msg.kind === 'bye-presence') {
         if (knownPeers.delete(msg.senderId)) {
@@ -490,6 +729,8 @@ export function createStandaloneController(
         state = loadStandaloneState();
         if (msg.event.type === 'twitch:status') {
           twitchStatus = msg.event.status;
+        } else if (msg.event.type === 'youtube:status') {
+          youtubeStatus = msg.event.status;
         }
         onServerEvent(msg.event);
       } else if (msg.kind === 'client-command' && viewRole === 'console') {
@@ -497,6 +738,10 @@ export function createStandaloneController(
           connectTwitch(msg.event.channel);
         } else if (msg.event.type === 'twitch:disconnect') {
           disconnectTwitch(true);
+        } else if (msg.event.type === 'youtube:connect') {
+          connectYouTube(msg.event.input);
+        } else if (msg.event.type === 'youtube:disconnect') {
+          disconnectYouTube(true);
         }
       }
     };
@@ -516,6 +761,7 @@ export function createStandaloneController(
       settings: state.settings,
       connectedCount: knownPeers.size,
       twitchStatus,
+      youtubeStatus,
     });
   };
   const sendByePresence = () => {
@@ -530,9 +776,12 @@ export function createStandaloneController(
     window.addEventListener('beforeunload', sendByePresence);
   }
 
-  // Only the primary console window opens the Twitch IRC connection
+  // Only the primary console window opens the live connections
   if (viewRole === 'console' && state.twitchChannel) {
     connectTwitch(state.twitchChannel);
+  }
+  if (viewRole === 'console' && state.youtubeInput && isTauriRuntime()) {
+    connectYouTube(state.youtubeInput);
   }
 
   return {
@@ -540,10 +789,13 @@ export function createStandaloneController(
       messages: state.messages,
       settings: state.settings,
       twitchStatus,
+      youtubeStatus,
       connectedCount: knownPeers.size,
     }),
     connectTwitch: (ch) => connectTwitch(ch),
     disconnectTwitch: () => disconnectTwitch(true),
+    connectYouTube: (input) => connectYouTube(input),
+    disconnectYouTube: () => disconnectYouTube(true),
     deleteMessage,
     clearMessages,
     markAsRead,
@@ -553,6 +805,7 @@ export function createStandaloneController(
     destroy: () => {
       if (viewRole === 'console') {
         disconnectTwitch(false);
+        disconnectYouTube(false);
       }
       sendByePresence();
       if (typeof window !== 'undefined') {

@@ -2,6 +2,7 @@ export interface TwitchEmoteSpan {
   id: string;
   start: number;
   end: number;
+  url?: string;
 }
 
 export type CheerTier = 1 | 100 | 1000 | 5000 | 10000;
@@ -99,6 +100,23 @@ export function resolveCheerTier(amount: number): { tier: CheerTier; color: stri
   return { tier: 1, color: '#979797' };
 }
 
+const ALLOWED_CUSTOM_EMOJI_HOSTS = new Set([
+  'yt3.ggpht.com',
+  'www.youtube.com',
+  'lh3.googleusercontent.com',
+  'static-cdn.jtvnw.net',
+]);
+
+export function isAllowedCustomEmojiUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_CUSTOM_EMOJI_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export function buildEmoteUrl(id: string, scale: '1.0' | '2.0' = '1.0'): string {
   return `https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/${scale}`;
 }
@@ -186,7 +204,11 @@ export function sanitizeEmoteSpans(raw: unknown): TwitchEmoteSpan[] {
     ) {
       continue;
     }
-    spans.push({ id, start, end });
+    const span: TwitchEmoteSpan = { id, start, end };
+    if (typeof rec.url === 'string' && isAllowedCustomEmojiUrl(rec.url)) {
+      span.url = rec.url;
+    }
+    spans.push(span);
   }
 
   if (spans.length <= 1) return spans;
@@ -319,12 +341,13 @@ export function tokenizeMessageText(
     }
 
     const alt = chars.slice(span.start, span.end + 1).join('');
+    const customUrl = span.url && isAllowedCustomEmojiUrl(span.url) ? span.url : null;
     out.push({
       type: 'emote',
       id: span.id,
       alt,
-      url1x: buildEmoteUrl(span.id, '1.0'),
-      url2x: buildEmoteUrl(span.id, '2.0'),
+      url1x: customUrl ?? buildEmoteUrl(span.id, '1.0'),
+      url2x: customUrl ?? buildEmoteUrl(span.id, '2.0'),
     });
     budget.count -= 1;
     cursor = span.end + 1;
