@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, GripHorizontal, Move, X } from 'lucide-react';
 import {
+  DEFAULT_CUSTOM_SCALE,
+  DEFAULT_CUSTOM_WIDTH,
+  clampCustomScale,
+  clampCustomWidth,
   computePositionFromDrag,
   nudgeCustomPosition,
   resolveEffectiveOverlayPosition,
@@ -10,16 +14,39 @@ import {
 } from '../shared/chatLogic';
 import { getTranslations } from '../shared/i18n';
 
+export interface OverlayRepositionResult {
+  position: CustomOverlayPosition;
+  width: number;
+  scale: number;
+}
+
 interface OverlayRepositionModeProps {
   config: OverlayConfig;
   language: AppLanguage;
-  onConfirm: (position: CustomOverlayPosition) => void;
+  onConfirm: (result: OverlayRepositionResult) => void;
   onCancel: () => void;
 }
 
-function getPreviewThemeClasses(theme: OverlayConfig['theme'], isDragging: boolean): string {
-  const ring = isDragging
-    ? 'ring-2 ring-[var(--app-accent)] shadow-2xl scale-[1.02]'
+type ResizeState =
+  | {
+      kind: 'scale';
+      startX: number;
+      startY: number;
+      startScale: number;
+    }
+  | {
+      kind: 'width';
+      startX: number;
+      startWidth: number;
+      startScale: number;
+    };
+
+function getPreviewThemeClasses(
+  theme: OverlayConfig['theme'],
+  isActive: boolean
+): string {
+  const ring = isActive
+    ? 'ring-2 ring-[var(--app-accent)] shadow-2xl'
     : 'ring-1 ring-[var(--app-accent-border)] shadow-2xl';
   if (theme === 'high-contrast') {
     return `bg-neutral-950/95 text-white border border-[var(--app-accent)] ${ring}`;
@@ -40,19 +67,31 @@ export function OverlayRepositionMode({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const dragOffsetRef = useRef<{ x: number; y: number } | null>(null);
+  const resizeRef = useRef<ResizeState | null>(null);
 
   const [pos, setPos] = useState<CustomOverlayPosition>(() =>
     resolveEffectiveOverlayPosition(config)
   );
+  const [width, setWidth] = useState<number>(() =>
+    clampCustomWidth(config.customWidth ?? DEFAULT_CUSTOM_WIDTH)
+  );
+  const [scale, setScale] = useState<number>(() =>
+    clampCustomScale(config.customScale ?? DEFAULT_CUSTOM_SCALE)
+  );
   const [isDragging, setIsDragging] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
 
-  const posRef = useRef(pos);
+  const latestRef = useRef<OverlayRepositionResult>({
+    position: pos,
+    width,
+    scale,
+  });
   useEffect(() => {
-    posRef.current = pos;
-  }, [pos]);
+    latestRef.current = { position: pos, width, scale };
+  }, [pos, width, scale]);
 
   const handleConfirm = useCallback(() => {
-    onConfirm(posRef.current);
+    onConfirm(latestRef.current);
   }, [onConfirm]);
 
   useEffect(() => {
@@ -87,8 +126,9 @@ export function OverlayRepositionMode({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleConfirm, onCancel]);
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+  const handleCardPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if (resizeRef.current) return;
     const card = cardRef.current;
     if (!card) return;
 
@@ -101,7 +141,7 @@ export function OverlayRepositionMode({
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+  const handleCardPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const offset = dragOffsetRef.current;
     const stage = stageRef.current;
     const card = cardRef.current;
@@ -130,8 +170,61 @@ export function OverlayRepositionMode({
     }
   };
 
+  const startScaleResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    resizeRef.current = {
+      kind: 'scale',
+      startX: event.clientX,
+      startY: event.clientY,
+      startScale: latestRef.current.scale,
+    };
+    setIsResizing(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const startWidthResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    resizeRef.current = {
+      kind: 'width',
+      startX: event.clientX,
+      startWidth: latestRef.current.width,
+      startScale: latestRef.current.scale,
+    };
+    setIsResizing(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleResizeMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const resize = resizeRef.current;
+    if (!resize) return;
+    event.stopPropagation();
+    if (resize.kind === 'scale') {
+      const dx = event.clientX - resize.startX;
+      const dy = event.clientY - resize.startY;
+      const delta = (dx + dy) / 260;
+      setScale(clampCustomScale(resize.startScale + delta));
+    } else {
+      const dx = (event.clientX - resize.startX) / resize.startScale;
+      setWidth(clampCustomWidth(resize.startWidth + dx));
+    }
+  };
+
+  const stopResizing = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (resizeRef.current) {
+      event.stopPropagation();
+      resizeRef.current = null;
+      setIsResizing(false);
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    }
+  };
+
   const nearCenterX = Math.abs(pos.x - 50) <= 2;
   const nearCenterY = Math.abs(pos.y - 50) <= 2;
+  const isActive = isDragging || isResizing;
 
   return (
     <div
@@ -146,8 +239,8 @@ export function OverlayRepositionMode({
         backgroundSize: '24px 24px',
       }}
     >
-      {/* Subtle safe-zone frame & center snap guides */}
-      <div className="pointer-events-none fixed inset-4 sm:inset-6 rounded-2xl border border-dashed border-white/20">
+      {/* Subtle full-screen center snap guides shown only while dragging */}
+      <div className="pointer-events-none fixed inset-0">
         <div
           className={`absolute inset-y-0 left-1/2 -translate-x-1/2 border-l border-dashed transition-opacity duration-150 ${
             isDragging
@@ -166,41 +259,41 @@ export function OverlayRepositionMode({
               : 'opacity-0'
           }`}
         />
-        {/* Crisp corner brackets */}
-        <span className="absolute -top-px -left-px h-4 w-4 rounded-tl-2xl border-t-2 border-l-2 border-[var(--app-accent)]/70" />
-        <span className="absolute -top-px -right-px h-4 w-4 rounded-tr-2xl border-t-2 border-r-2 border-[var(--app-accent)]/70" />
-        <span className="absolute -bottom-px -left-px h-4 w-4 rounded-bl-2xl border-b-2 border-l-2 border-[var(--app-accent)]/70" />
-        <span className="absolute -bottom-px -right-px h-4 w-4 rounded-br-2xl border-b-2 border-r-2 border-[var(--app-accent)]/70" />
       </div>
 
-      {/* Draggable stage matching real alert safe padding */}
-      <div ref={stageRef} className="fixed inset-4 sm:inset-6">
+      {/* Edge-to-edge draggable stage with no border limits */}
+      <div ref={stageRef} className="fixed inset-0">
         <div
           ref={cardRef}
           data-testid="reposition-draggable-card"
           data-pos-x={pos.x}
           data-pos-y={pos.y}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
+          data-width={width}
+          data-scale={scale}
+          onPointerDown={handleCardPointerDown}
+          onPointerMove={handleCardPointerMove}
           onPointerUp={stopDragging}
           onPointerCancel={stopDragging}
           style={{
             left: `${pos.x}%`,
             top: `${pos.y}%`,
-            transform: `translate(-${pos.x}%, -${pos.y}%)`,
+            width: `${width}px`,
+            maxWidth: '100vw',
+            transform: `translate(-${pos.x}%, -${pos.y}%) scale(${scale})`,
+            transformOrigin: `${pos.x}% ${pos.y}%`,
             touchAction: 'none',
           }}
-          className={`absolute w-full max-w-[360px] sm:max-w-[390px] ${
+          className={`absolute ${
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
           <div
-            className={`animate-overlay-enter rounded-2xl px-4 py-3.5 transition-[box-shadow,transform,border-color] duration-150 ${getPreviewThemeClasses(
+            className={`animate-overlay-enter relative rounded-2xl px-4 py-3.5 transition-[box-shadow,border-color] duration-150 ${getPreviewThemeClasses(
               config.theme,
-              isDragging
+              isActive
             )}`}
           >
-            {/* Header with drag grip, title, live coordinates, and confirm/cancel buttons */}
+            {/* Header with drag grip, live coordinates/size, and confirm/cancel buttons */}
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--app-accent-soft)] text-[var(--app-accent-text)] border border-[var(--app-accent-border)]/60">
@@ -217,7 +310,7 @@ export function OverlayRepositionMode({
                     />
                   </div>
                   <span className="block font-mono text-[10px] leading-tight text-[var(--app-accent-text)] tabular-nums">
-                    X {Math.round(pos.x)}% · Y {Math.round(pos.y)}%
+                    X {Math.round(pos.x)}% · Y {Math.round(pos.y)}% · {Math.round(scale * 100)}%
                   </span>
                 </div>
               </div>
@@ -250,14 +343,50 @@ export function OverlayRepositionMode({
             </div>
 
             {/* Instruction copy */}
-            <p className="mt-2.5 text-sm leading-snug text-slate-100">
+            <p className="mt-2.5 pr-3 text-sm leading-snug text-slate-100">
               {tr.overlayStudio.repositionHint}
             </p>
 
-            {/* Subtle keyboard hint */}
-            <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2 text-[11px] text-slate-400">
-              <span>{tr.overlayStudio.repositionKeysHint}</span>
-            </div>
+            {/* Right-edge horizontal width resize handle */}
+            <button
+              type="button"
+              data-testid="reposition-resize-width-handle"
+              aria-label={tr.overlayStudio.repositionResizeWidthAria}
+              title={tr.overlayStudio.repositionResizeWidthAria}
+              onPointerDown={startWidthResize}
+              onPointerMove={handleResizeMove}
+              onPointerUp={stopResizing}
+              onPointerCancel={stopResizing}
+              className="group absolute top-4 bottom-7 -right-1 flex w-3 cursor-ew-resize items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+            >
+              <span className="h-7 w-1 rounded-full bg-white/25 transition-colors group-hover:bg-[var(--app-accent)]" />
+            </button>
+
+            {/* Bottom-right corner proportional scale resize handle */}
+            <button
+              type="button"
+              data-testid="reposition-resize-scale-handle"
+              aria-label={tr.overlayStudio.repositionResizeScaleAria}
+              title={tr.overlayStudio.repositionResizeScaleAria}
+              onPointerDown={startScaleResize}
+              onPointerMove={handleResizeMove}
+              onPointerUp={stopResizing}
+              onPointerCancel={stopResizing}
+              className="group absolute right-0.5 bottom-0.5 flex h-6 w-6 cursor-nwse-resize items-end justify-end rounded-br-xl p-1 text-slate-400 transition-colors hover:text-[var(--app-accent-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+            >
+              <svg
+                viewBox="0 0 12 12"
+                className="h-3 w-3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M10.5 4.5L4.5 10.5" />
+                <path d="M10.5 8.2L8.2 10.5" />
+              </svg>
+            </button>
           </div>
         </div>
       </div>

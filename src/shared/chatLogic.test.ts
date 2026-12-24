@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
   clampCustomPosition,
+  clampCustomScale,
+  clampCustomWidth,
   computePositionFromDrag,
   countUnreadMessages,
   enqueueOverlayAlert,
@@ -348,6 +350,22 @@ test('custom overlay position helpers clamp, map corners, drag, and nudge cleanl
     overlay: { position: 'custom' },
   });
   assert.deepEqual(fallbackCustom.overlay.customPosition, { x: 0, y: 100 });
+
+  assert.equal(clampCustomWidth(100), 220);
+  assert.equal(clampCustomWidth(999), 760);
+  assert.equal(clampCustomWidth(452.6), 453);
+  assert.equal(clampCustomWidth(Number.NaN), 390);
+
+  assert.equal(clampCustomScale(0.2), 0.65);
+  assert.equal(clampCustomScale(3.5), 1.8);
+  assert.equal(clampCustomScale(1.234), 1.23);
+  assert.equal(clampCustomScale(Number.POSITIVE_INFINITY), 1);
+
+  const mergedSize = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { position: 'custom', customWidth: 520, customScale: 1.25 },
+  });
+  assert.equal(mergedSize.overlay.customWidth, 520);
+  assert.equal(mergedSize.overlay.customScale, 1.25);
 });
 
 

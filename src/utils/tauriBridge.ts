@@ -113,7 +113,7 @@ export async function startTauriOverlayReposition(
 }
 
 export async function finishTauriOverlayReposition(
-  customPosition: { x: number; y: number } | null,
+  customPosition: { x: number; y: number; width?: number; scale?: number } | null,
   hasActiveAlerts: boolean
 ): Promise<void> {
   if (!isTauriRuntime()) return;

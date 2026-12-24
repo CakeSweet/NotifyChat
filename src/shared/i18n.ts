@@ -159,7 +159,8 @@ export interface AppTranslations {
     repositionHint: string;
     repositionConfirm: string;
     repositionCancel: string;
-    repositionKeysHint: string;
+    repositionResizeScaleAria: string;
+    repositionResizeWidthAria: string;
     repositionSampleAuthor: string;
     customPositionActive: (x: number, y: number) => string;
     cardTheme: string;
@@ -393,7 +394,8 @@ const EN_TRANSLATIONS: AppTranslations = {
     repositionHint: 'Drag this notification to the exact spot where you want alerts to appear.',
     repositionConfirm: 'Confirm position',
     repositionCancel: 'Cancel repositioning',
-    repositionKeysHint: 'Drag to move · Enter save · Esc cancel',
+    repositionResizeScaleAria: 'Drag to resize notification scale',
+    repositionResizeWidthAria: 'Drag to resize notification width',
     repositionSampleAuthor: 'Alert Position',
     customPositionActive: (x, y) => `Custom (${Math.round(x)}%, ${Math.round(y)}%)`,
     cardTheme: 'Card Theme',
@@ -633,7 +635,8 @@ const PT_TRANSLATIONS: AppTranslations = {
     repositionHint: 'Arraste esta notificação até o lugar exato onde deseja exibir os alertas.',
     repositionConfirm: 'Confirmar posição',
     repositionCancel: 'Cancelar reposicionamento',
-    repositionKeysHint: 'Arraste para mover · Enter salva · Esc cancela',
+    repositionResizeScaleAria: 'Arraste para redimensionar o tamanho da notificação',
+    repositionResizeWidthAria: 'Arraste para ajustar a largura da notificação',
     repositionSampleAuthor: 'Posição do Alerta',
     customPositionActive: (x, y) => `Personalizada (${Math.round(x)}%, ${Math.round(y)}%)`,
     cardTheme: 'Estilo do Cartão',

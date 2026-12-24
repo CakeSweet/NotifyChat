@@ -1,5 +1,9 @@
 import { Bell, Volume2 } from 'lucide-react';
 import {
+  DEFAULT_CUSTOM_SCALE,
+  DEFAULT_CUSTOM_WIDTH,
+  clampCustomScale,
+  clampCustomWidth,
   formatTimeLabel,
   resolveEffectiveOverlayPosition,
   type AppLanguage,
@@ -57,9 +61,15 @@ export function OverlayRenderer({
   fixed = false,
 }: OverlayRendererProps) {
   const tr = getTranslations(language);
-  const maxWidthClass = compact ? 'max-w-[280px]' : 'max-w-[420px]';
   const isCustom = config.position === 'custom';
   const customPos = isCustom ? resolveEffectiveOverlayPosition(config) : null;
+  const customWidth = isCustom
+    ? clampCustomWidth(config.customWidth ?? DEFAULT_CUSTOM_WIDTH)
+    : undefined;
+  const customScale = isCustom
+    ? clampCustomScale(config.customScale ?? DEFAULT_CUSTOM_SCALE)
+    : 1;
+  const maxWidthClass = isCustom ? '' : compact ? 'max-w-[280px]' : 'max-w-[420px]';
   const positionClasses = getPositionClasses(config.position, compact);
   const customAlignClass = customPos
     ? customPos.x < 33.3
@@ -162,25 +172,29 @@ export function OverlayRenderer({
       });
 
   if (isCustom && customPos) {
-    const insetClass = compact ? 'inset-3' : 'inset-4 sm:inset-6';
     return (
       <div
         data-testid="live-overlay-layer"
         data-position={config.position}
         data-pos-x={customPos.x}
         data-pos-y={customPos.y}
+        data-width={customWidth}
+        data-scale={customScale}
         data-theme={config.theme}
         className={`pointer-events-none ${
           fixed ? 'fixed z-50' : 'absolute'
-        } ${insetClass}`}
+        } inset-0`}
       >
         <div
           style={{
             left: `${customPos.x}%`,
             top: `${customPos.y}%`,
-            transform: `translate(-${customPos.x}%, -${customPos.y}%)`,
+            width: `${customWidth}px`,
+            maxWidth: '100vw',
+            transform: `translate(-${customPos.x}%, -${customPos.y}%) scale(${customScale})`,
+            transformOrigin: `${customPos.x}% ${customPos.y}%`,
           }}
-          className={`absolute flex w-full ${maxWidthClass} gap-2.5 ${customStackClass} ${customAlignClass}`}
+          className={`absolute flex gap-2.5 ${customStackClass} ${customAlignClass}`}
         >
           {cards}
         </div>

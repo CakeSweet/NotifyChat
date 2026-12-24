@@ -15,7 +15,10 @@ import {
   type OverlayToastPayload,
 } from '../utils/tauriBridge';
 import { OverlayRenderer } from './OverlayRenderer';
-import { OverlayRepositionMode } from './OverlayRepositionMode';
+import {
+  OverlayRepositionMode,
+  type OverlayRepositionResult,
+} from './OverlayRepositionMode';
 
 export function ToastOverlay() {
   const [alerts, setAlerts] = useState<OverlayAlertItem[]>([]);
@@ -176,14 +179,24 @@ export function ToastOverlay() {
     }
   }, [alerts.length, repositioning]);
 
-  const handleConfirmReposition = useCallback((nextPos: CustomOverlayPosition) => {
+  const handleConfirmReposition = useCallback((result: OverlayRepositionResult) => {
     setConfig((prev) => ({
       ...prev,
       position: 'custom',
-      customPosition: nextPos,
+      customPosition: result.position,
+      customWidth: result.width,
+      customScale: result.scale,
     }));
     setRepositioning(false);
-    void finishTauriOverlayReposition(nextPos, alertsCountRef.current > 0);
+    void finishTauriOverlayReposition(
+      {
+        x: result.position.x,
+        y: result.position.y,
+        width: result.width,
+        scale: result.scale,
+      },
+      alertsCountRef.current > 0
+    );
   }, []);
 
   const handleCancelReposition = useCallback(() => {

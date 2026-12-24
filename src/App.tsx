@@ -3,7 +3,10 @@ import { BellRing, Check, Pin, Trash2 } from 'lucide-react';
 import { ChatFeedPanel } from './components/ChatFeedPanel';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { OverlayRenderer } from './components/OverlayRenderer';
-import { OverlayRepositionMode } from './components/OverlayRepositionMode';
+import {
+  OverlayRepositionMode,
+  type OverlayRepositionResult,
+} from './components/OverlayRepositionMode';
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
 import { ToastOverlay } from './components/ToastOverlay';
@@ -148,19 +151,29 @@ function NotifyChatApp() {
             appTheme: current.appTheme,
           });
         });
-        const cleanupReposition = await listen<CustomOverlayPosition | null>(
-          'overlay-reposition-result',
-          (event) => {
-            if (event.payload && typeof event.payload.x === 'number' && typeof event.payload.y === 'number') {
-              void updateSettings({
-                overlay: {
-                  position: 'custom',
-                  customPosition: event.payload,
-                },
-              });
-            }
+        const cleanupReposition = await listen<
+          (CustomOverlayPosition & { width?: number; scale?: number }) | null
+        >('overlay-reposition-result', (event) => {
+          const payload = event.payload;
+          if (
+            payload &&
+            typeof payload.x === 'number' &&
+            typeof payload.y === 'number'
+          ) {
+            void updateSettings({
+              overlay: {
+                position: 'custom',
+                customPosition: { x: payload.x, y: payload.y },
+                ...(typeof payload.width === 'number'
+                  ? { customWidth: payload.width }
+                  : {}),
+                ...(typeof payload.scale === 'number'
+                  ? { customScale: payload.scale }
+                  : {}),
+              },
+            });
           }
-        );
+        });
         if (disposed) {
           cleanupTray();
           cleanupReposition();
@@ -198,12 +211,14 @@ function NotifyChatApp() {
   }, [isTauriDesktop]);
 
   const handleConfirmReposition = useCallback(
-    (nextPos: CustomOverlayPosition) => {
+    (result: OverlayRepositionResult) => {
       setIsRepositioning(false);
       void updateSettings({
         overlay: {
           position: 'custom',
-          customPosition: nextPos,
+          customPosition: result.position,
+          customWidth: result.width,
+          customScale: result.scale,
         },
       });
     },

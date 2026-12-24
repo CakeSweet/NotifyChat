@@ -43,6 +43,8 @@ export interface CustomSound {
 export interface OverlayConfig {
   position: OverlayPosition;
   customPosition?: CustomOverlayPosition;
+  customWidth?: number;
+  customScale?: number;
   theme: OverlayTheme;
   durationSeconds: number;
   maxVisible: number;
@@ -448,6 +450,26 @@ export function mergeAlertSettings(
     nextOverlay.customPosition = getCornerDefaultPosition(current.overlay.position);
   }
 
+  if (patch.overlay && 'customWidth' in patch.overlay) {
+    if (typeof patch.overlay.customWidth === 'number' && Number.isFinite(patch.overlay.customWidth)) {
+      nextOverlay.customWidth = clampCustomWidth(patch.overlay.customWidth);
+    } else if (patch.overlay.customWidth === undefined) {
+      delete nextOverlay.customWidth;
+    }
+  } else if (nextOverlay.customWidth !== undefined) {
+    nextOverlay.customWidth = clampCustomWidth(nextOverlay.customWidth);
+  }
+
+  if (patch.overlay && 'customScale' in patch.overlay) {
+    if (typeof patch.overlay.customScale === 'number' && Number.isFinite(patch.overlay.customScale)) {
+      nextOverlay.customScale = clampCustomScale(patch.overlay.customScale);
+    } else if (patch.overlay.customScale === undefined) {
+      delete nextOverlay.customScale;
+    }
+  } else if (nextOverlay.customScale !== undefined) {
+    nextOverlay.customScale = clampCustomScale(nextOverlay.customScale);
+  }
+
   nextOverlay.durationSeconds = Math.max(
     2,
     Math.min(20, Math.round(nextOverlay.durationSeconds))
@@ -587,4 +609,22 @@ export function nudgeCustomPosition(
 ): CustomOverlayPosition {
   return clampCustomPosition({ x: pos.x + dx, y: pos.y + dy });
 }
+
+export const DEFAULT_CUSTOM_WIDTH = 390;
+export const MIN_CUSTOM_WIDTH = 220;
+export const MAX_CUSTOM_WIDTH = 760;
+export const DEFAULT_CUSTOM_SCALE = 1;
+export const MIN_CUSTOM_SCALE = 0.65;
+export const MAX_CUSTOM_SCALE = 1.8;
+
+export function clampCustomWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_CUSTOM_WIDTH;
+  return Math.round(Math.max(MIN_CUSTOM_WIDTH, Math.min(MAX_CUSTOM_WIDTH, width)));
+}
+
+export function clampCustomScale(scale: number): number {
+  if (!Number.isFinite(scale)) return DEFAULT_CUSTOM_SCALE;
+  return Math.round(Math.max(MIN_CUSTOM_SCALE, Math.min(MAX_CUSTOM_SCALE, scale)) * 100) / 100;
+}
+
 
