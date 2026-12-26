@@ -63,8 +63,22 @@ fn set_tray_language(state: tauri::State<'_, TrayState>, language: String) -> Re
     Ok(())
 }
 
-fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
+fn get_target_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
     if let Ok(Some(monitor)) = app.primary_monitor() {
+        return Some(monitor);
+    }
+    if let Some(main_window) = app.get_webview_window("main") {
+        if let Ok(Some(monitor)) = main_window.current_monitor() {
+            return Some(monitor);
+        }
+    }
+    app.available_monitors()
+        .ok()
+        .and_then(|mut monitors| monitors.drain(..).next())
+}
+
+fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
+    if let Some(monitor) = get_target_monitor(app) {
         let size = *monitor.size();
         let position = *monitor.position();
         let pos_changed = window
@@ -83,14 +97,37 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
         }
     }
 
-    let _ = window.set_ignore_cursor_events(!interactive);
-    let _ = window.set_focusable(interactive);
+    let _ = window.set_skip_taskbar(true);
     let _ = window.set_always_on_top(true);
 
-    if show {
-        let _ = window.show();
-        if interactive {
-            let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    {
+        if show {
+            let _ = window.show();
+            // On GTK/XWayland (e.g. KDE Plasma KWin), apply stacking and input region after mapping
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_ignore_cursor_events(!interactive);
+            let _ = window.set_focusable(interactive);
+            if interactive {
+                let _ = window.set_focus();
+            }
+        } else if window.is_visible().unwrap_or(false) {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_ignore_cursor_events(!interactive);
+            let _ = window.set_focusable(interactive);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window.set_ignore_cursor_events(!interactive);
+        let _ = window.set_focusable(interactive);
+
+        if show {
+            let _ = window.show();
+            if interactive {
+                let _ = window.set_focus();
+            }
         }
     }
 
@@ -185,7 +222,7 @@ fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .focused(false)
     .visible(false);
 
-    if let Ok(Some(monitor)) = app.primary_monitor() {
+    if let Some(monitor) = get_target_monitor(app) {
         let scale = monitor.scale_factor();
         let size = monitor.size();
         let position = monitor.position();
@@ -257,10 +294,10 @@ async fn show_overlay_toast(
         *pending = Some(payload.clone());
     }
 
+    sync_toast_geometry_and_topmost(&app, &window, true);
     window
         .emit("overlay-toast", payload)
         .map_err(|e| e.to_string())?;
-    sync_toast_geometry_and_topmost(&app, &window, true);
     Ok(())
 }
 

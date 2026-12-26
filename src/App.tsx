@@ -48,6 +48,9 @@ function isToastViewFromLocation(): boolean {
 
 export default function App() {
   if (isToastViewFromLocation()) {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.add('toast-overlay-view');
+    }
     return <ToastOverlay />;
   }
   return <NotifyChatApp />;

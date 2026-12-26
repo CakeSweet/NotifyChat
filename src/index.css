@@ -8,6 +8,7 @@
 
 :root,
 [data-app-theme="dark-blue"] {
+  color-scheme: dark;
   --app-bg: #070b14;
   --app-surface: #0d1422;
   --app-toolbar: #0a101c;
@@ -85,6 +86,7 @@
 @layer base {
   html,
   body {
+    color-scheme: dark;
     font-family: var(--font-sans);
     background-color: var(--app-bg);
     color: #f1f5f9;
@@ -98,6 +100,36 @@
   .font-display {
     font-family: var(--font-display);
   }
+}
+
+html.toast-overlay-view,
+html.toast-overlay-view body,
+html.toast-overlay-view #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+select {
+  color-scheme: dark;
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--app-inset);
+  color: #f1f5f9;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.65rem center;
+  background-size: 0.85rem;
+  padding-right: 2rem !important;
+}
+
+select:hover {
+  border-color: var(--app-border-strong);
+}
+
+select option,
+select optgroup {
+  background-color: var(--app-surface);
+  color: #f1f5f9;
 }
 
 @supports not selector(::-webkit-scrollbar) {
