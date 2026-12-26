@@ -156,96 +156,206 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
     };
   }, [clearIdleTimer]);
 
+  const fetchPlatformInfo = useCallback(async (): Promise<UpdatePlatformInfo | null> => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<UpdatePlatformInfo>('get_update_platform_info');
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const checkGitHubRelease = useCallback(
+    async (
+      platformInfo: UpdatePlatformInfo | null
+    ): Promise<
+      | {
+          status: 'available';
+          version: string;
+          asset: { url: string; name: string } | null;
+          url?: string;
+        }
+      | { status: 'upToDate' }
+      | { status: 'error' }
+    > => {
+      try {
+        let releaseText: string | null = null;
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          releaseText = await invoke<string>('fetch_latest_release');
+        } catch (nativeFetchError) {
+          console.warn('Native GitHub release fetch failed, falling back to fetch()', nativeFetchError);
+          const response = await fetch(RELEASES_API_URL, {
+            cache: 'no-store',
+            headers: { Accept: 'application/vnd.github+json' },
+          });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          releaseText = await response.text();
+        }
+
+        const release = JSON.parse(releaseText) as {
+          tag_name?: string;
+          html_url?: string;
+          assets?: GitHubReleaseAsset[];
+        };
+        const latest = String(release.tag_name ?? '').replace(/^v/i, '');
+        const current = await getCurrentVersion();
+
+        if (latest && isNewerVersion(latest, current)) {
+          const asset = selectReleaseAsset(release.assets ?? [], platformInfo);
+          return { status: 'available', version: latest, asset, url: release.html_url };
+        }
+
+        return { status: 'upToDate' };
+      } catch (error) {
+        console.warn('Release check failed', error);
+        return { status: 'error' };
+      }
+    },
+    []
+  );
+
+  const checkNativeUpdater = useCallback(async (): Promise<
+    | { status: 'available'; update: Update }
+    | { status: 'upToDate' }
+    | { status: 'error' }
+  > => {
+    try {
+      await updateRef.current?.close();
+      updateRef.current = null;
+
+      const { check } = await import('@tauri-apps/plugin-updater');
+      const update = await check({ timeout: 20000 });
+
+      if (!mountedRef.current) {
+        await update?.close();
+        return { status: 'upToDate' };
+      }
+
+      if (update) {
+        return { status: 'available', update };
+      }
+      return { status: 'upToDate' };
+    } catch (error) {
+      console.warn('Native updater manifest unavailable, checking release assets', error);
+      return { status: 'error' };
+    }
+  }, []);
+
   const checkForUpdate = useCallback(
     async (manual: boolean) => {
       if (!enabled) return;
       clearIdleTimer();
       setState({ kind: 'checking' });
 
-      // Primary path: native Tauri updater (when latest.json + signature exist).
-      try {
-        await updateRef.current?.close();
-        updateRef.current = null;
+      const platformInfo = await fetchPlatformInfo();
+      const preferAssetInstaller =
+        platformInfo?.os === 'linux' &&
+        (platformInfo.packageKind === 'rpm' || platformInfo.packageKind === 'deb');
 
-        const { check } = await import('@tauri-apps/plugin-updater');
-        const update = await check({ timeout: 20000 });
-
-        if (!mountedRef.current) {
-          await update?.close();
-          return;
+      const applyGitHubResult = (
+        result: Awaited<ReturnType<typeof checkGitHubRelease>>
+      ): boolean => {
+        if (result.status !== 'available' || !mountedRef.current) return false;
+        if (result.asset) {
+          setState({
+            kind: 'available',
+            version: result.version,
+            mode: 'auto-asset',
+            assetUrl: result.asset.url,
+            assetName: result.asset.name,
+            url: result.url,
+          });
+        } else {
+          setState({
+            kind: 'available',
+            version: result.version,
+            mode: 'manual',
+            url: result.url,
+          });
         }
+        return true;
+      };
 
-        if (update) {
-          updateRef.current = update;
-          setState({ kind: 'available', version: update.version, mode: 'auto-tauri' });
-          return;
-        }
-      } catch (error) {
-        console.warn('Native updater manifest unavailable, checking release assets', error);
-      }
-
-      // Automatic in-app installer fallback via GitHub Releases API.
-      try {
-        const response = await fetch(RELEASES_API_URL, {
-          headers: { Accept: 'application/vnd.github+json' },
-        });
-        if (response.ok) {
-          const release = (await response.json()) as {
-            tag_name?: string;
-            html_url?: string;
-            assets?: GitHubReleaseAsset[];
-          };
-          const latest = String(release.tag_name ?? '').replace(/^v/i, '');
-          const current = await getCurrentVersion();
-          if (latest && isNewerVersion(latest, current)) {
-            let platformInfo: UpdatePlatformInfo | null = null;
-            try {
-              const { invoke } = await import('@tauri-apps/api/core');
-              platformInfo = await invoke<UpdatePlatformInfo>('get_update_platform_info');
-            } catch {
-              platformInfo = null;
-            }
-
-            const asset = selectReleaseAsset(release.assets ?? [], platformInfo);
-            if (mountedRef.current) {
-              if (asset) {
-                setState({
-                  kind: 'available',
-                  version: latest,
-                  mode: 'auto-asset',
-                  assetUrl: asset.url,
-                  assetName: asset.name,
-                  url: release.html_url,
-                });
-              } else {
-                setState({
-                  kind: 'available',
-                  version: latest,
-                  mode: 'manual',
-                  url: release.html_url,
-                });
-              }
-            }
-            return;
+      if (preferAssetInstaller) {
+        // On Linux .rpm/.deb, Tauri's native updater cannot prompt pkexec for root install;
+        // prefer GitHub Releases asset installer first.
+        const releaseResult = await checkGitHubRelease(platformInfo);
+        if (!mountedRef.current) return;
+        if (applyGitHubResult(releaseResult)) return;
+        if (releaseResult.status === 'upToDate') {
+          if (manual) {
+            setState({ kind: 'upToDate' });
+            scheduleIdle(4000);
+          } else {
+            setState({ kind: 'idle' });
           }
-        }
-      } catch (error) {
-        console.warn('Release check failed', error);
-        if (manual && mountedRef.current) {
-          setState({ kind: 'error' });
           return;
         }
+
+        const nativeResult = await checkNativeUpdater();
+        if (!mountedRef.current) return;
+        if (nativeResult.status === 'available') {
+          updateRef.current = nativeResult.update;
+          setState({
+            kind: 'available',
+            version: nativeResult.update.version,
+            mode: 'auto-tauri',
+          });
+          return;
+        }
+        if (nativeResult.status === 'upToDate') {
+          if (manual) {
+            setState({ kind: 'upToDate' });
+            scheduleIdle(4000);
+          } else {
+            setState({ kind: 'idle' });
+          }
+          return;
+        }
+        setState(manual ? { kind: 'error' } : { kind: 'idle' });
+        return;
       }
 
+      // Primary path for Windows (.exe) and Linux AppImage: native Tauri updater.
+      const nativeResult = await checkNativeUpdater();
       if (!mountedRef.current) return;
-      if (manual) {
-        setState({ kind: 'upToDate' });
-        scheduleIdle(4000);
+      if (nativeResult.status === 'available') {
+        updateRef.current = nativeResult.update;
+        setState({
+          kind: 'available',
+          version: nativeResult.update.version,
+          mode: 'auto-tauri',
+        });
+        return;
+      }
+
+      // Fallback / freshness check via GitHub Releases API.
+      const releaseResult = await checkGitHubRelease(platformInfo);
+      if (!mountedRef.current) return;
+      if (applyGitHubResult(releaseResult)) return;
+
+      if (releaseResult.status === 'upToDate' || nativeResult.status === 'upToDate') {
+        if (manual) {
+          setState({ kind: 'upToDate' });
+          scheduleIdle(4000);
+        } else {
+          setState({ kind: 'idle' });
+        }
       } else {
-        setState({ kind: 'idle' });
+        setState(manual ? { kind: 'error' } : { kind: 'idle' });
       }
     },
-    [enabled, clearIdleTimer, scheduleIdle]
+    [
+      enabled,
+      clearIdleTimer,
+      scheduleIdle,
+      fetchPlatformInfo,
+      checkGitHubRelease,
+      checkNativeUpdater,
+    ]
   );
 
   useEffect(() => {
@@ -256,6 +366,59 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
     const timer = window.setTimeout(() => void checkForUpdate(false), 3000);
     return () => window.clearTimeout(timer);
   }, [enabled, checkForUpdate]);
+
+  const installAssetUpdate = useCallback(
+    async (assetUrl: string, assetName: string, fallbackUrl?: string, version?: string) => {
+      setState({ kind: 'downloading', percent: 0 });
+      let unlisten: (() => void) | null = null;
+      try {
+        const [{ listen }, { invoke }] = await Promise.all([
+          import('@tauri-apps/api/event'),
+          import('@tauri-apps/api/core'),
+        ]);
+
+        unlisten = await listen<{ stage: 'downloading' | 'installing'; percent: number }>(
+          'release-update-progress',
+          (event) => {
+            if (!mountedRef.current) return;
+            if (event.payload.stage === 'installing') {
+              setState({ kind: 'installing' });
+            } else {
+              setState({ kind: 'downloading', percent: event.payload.percent });
+            }
+          }
+        );
+
+        await invoke('install_release_update', {
+          url: assetUrl,
+          fileName: assetName,
+        });
+      } catch (error) {
+        console.error('Automatic release update failed', error);
+        const message = String(error ?? '');
+        if (
+          fallbackUrl &&
+          version &&
+          (message.includes('pkexec') || message.includes('Unsupported'))
+        ) {
+          if (mountedRef.current) {
+            setState({
+              kind: 'available',
+              version,
+              mode: 'manual',
+              url: fallbackUrl,
+            });
+          }
+          await openExternal(fallbackUrl);
+          return;
+        }
+        if (mountedRef.current) setState({ kind: 'error' });
+      } finally {
+        unlisten?.();
+      }
+    },
+    []
+  );
 
   const installTauriUpdate = useCallback(async () => {
     const update = updateRef.current;
@@ -287,43 +450,32 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
       const { relaunch } = await import('@tauri-apps/plugin-process');
       await relaunch();
     } catch (error) {
-      console.error('Update install failed', error);
-      if (mountedRef.current) setState({ kind: 'error' });
-    }
-  }, [checkForUpdate]);
-
-  const installAssetUpdate = useCallback(async (assetUrl: string, assetName: string) => {
-    setState({ kind: 'downloading', percent: 0 });
-    let unlisten: (() => void) | null = null;
-    try {
-      const [{ listen }, { invoke }] = await Promise.all([
-        import('@tauri-apps/api/event'),
-        import('@tauri-apps/api/core'),
-      ]);
-
-      unlisten = await listen<{ stage: 'downloading' | 'installing'; percent: number }>(
-        'release-update-progress',
-        (event) => {
-          if (!mountedRef.current) return;
-          if (event.payload.stage === 'installing') {
-            setState({ kind: 'installing' });
-          } else {
-            setState({ kind: 'downloading', percent: event.payload.percent });
-          }
+      console.error('Native update install failed, trying release asset fallback', error);
+      const platformInfo = await fetchPlatformInfo();
+      const releaseResult = await checkGitHubRelease(platformInfo);
+      if (releaseResult.status === 'available' && releaseResult.asset) {
+        await installAssetUpdate(
+          releaseResult.asset.url,
+          releaseResult.asset.name,
+          releaseResult.url,
+          releaseResult.version
+        );
+        return;
+      }
+      if (releaseResult.status === 'available' && releaseResult.url) {
+        if (mountedRef.current) {
+          setState({
+            kind: 'available',
+            version: releaseResult.version,
+            mode: 'manual',
+            url: releaseResult.url,
+          });
         }
-      );
-
-      await invoke('install_release_update', {
-        url: assetUrl,
-        fileName: assetName,
-      });
-    } catch (error) {
-      console.error('Automatic release update failed', error);
+        return;
+      }
       if (mountedRef.current) setState({ kind: 'error' });
-    } finally {
-      unlisten?.();
     }
-  }, []);
+  }, [checkForUpdate, fetchPlatformInfo, checkGitHubRelease, installAssetUpdate]);
 
   if (!enabled) return null;
 
@@ -378,7 +530,7 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
             if (state.mode === 'auto-tauri') {
               void installTauriUpdate();
             } else if (state.mode === 'auto-asset' && state.assetUrl && state.assetName) {
-              void installAssetUpdate(state.assetUrl, state.assetName);
+              void installAssetUpdate(state.assetUrl, state.assetName, state.url, state.version);
             } else if (state.url) {
               void openExternal(state.url);
             }

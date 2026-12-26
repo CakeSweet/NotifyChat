@@ -511,6 +511,58 @@ fn get_update_platform_info() -> UpdatePlatformInfo {
 }
 
 #[tauri::command]
+async fn fetch_latest_release() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("NotifyChat-Updater/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get("https://api.github.com/repos/CakeSweet/NotifyChat/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response.text().await.map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_detached(
+    script: &str,
+    installer: &std::ffi::OsStr,
+    target: &std::ffi::OsStr,
+) -> Result<(), String> {
+    let mut cmd = if linux_command_exists("setsid") {
+        let mut c = Command::new("setsid");
+        c.args(["sh", "-c", script, "_"]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", script, "_"]);
+        c
+    };
+    cmd.arg(installer)
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn install_release_update(
     app: AppHandle,
     url: String,
@@ -610,16 +662,11 @@ async fn install_release_update(
             perms.set_mode(0o755);
             std::fs::set_permissions(&temp_path, perms).map_err(|e| e.to_string())?;
 
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "sleep 1; cp -f \"$1\" \"$2\" && chmod +x \"$2\" && nohup \"$2\" >/dev/null 2>&1 &",
-                    "_",
-                ])
-                .arg(&temp_path)
-                .arg(&appimage_path)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            spawn_linux_detached(
+                "sleep 1; status=0; cp -f \"$1\" \"$2.new\" && chmod +x \"$2.new\" && mv -f \"$2.new\" \"$2\" || status=$?; rm -f \"$1\"; if [ \"$status\" -eq 0 ]; then nohup \"$2\" </dev/null >/dev/null 2>&1 & else rm -f \"$2.new\"; fi",
+                temp_path.as_os_str(),
+                appimage_path.as_os_str(),
+            )?;
 
             app.state::<TrayState>()
                 .is_quitting
@@ -629,16 +676,16 @@ async fn install_release_update(
         }
 
         if safe_name.ends_with(".deb") {
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "sleep 1; pkexec sh -c 'dpkg -i \"$1\" || apt-get install -f -y' _ \"$1\" && nohup \"$2\" >/dev/null 2>&1 &",
-                    "_",
-                ])
-                .arg(&temp_path)
-                .arg(&current_exe)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            if !linux_command_exists("pkexec") {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err("pkexec is not available to install .deb packages".to_string());
+            }
+
+            spawn_linux_detached(
+                "sleep 1; status=0; pkexec sh -c 'dpkg -i \"$1\" || apt-get install -f -y' _ \"$1\" || status=$?; rm -f \"$1\"; if [ \"$status\" -eq 0 ]; then nohup \"$2\" </dev/null >/dev/null 2>&1 & fi",
+                temp_path.as_os_str(),
+                current_exe.as_os_str(),
+            )?;
 
             app.state::<TrayState>()
                 .is_quitting
@@ -648,16 +695,16 @@ async fn install_release_update(
         }
 
         if safe_name.ends_with(".rpm") {
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "sleep 1; pkexec rpm -Uvh --replacepkgs \"$1\" && nohup \"$2\" >/dev/null 2>&1 &",
-                    "_",
-                ])
-                .arg(&temp_path)
-                .arg(&current_exe)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            if !linux_command_exists("pkexec") {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err("pkexec is not available to install .rpm packages".to_string());
+            }
+
+            spawn_linux_detached(
+                "sleep 1; status=0; pkexec sh -c 'rpm -Uvh --replacepkgs \"$1\" || { command -v dnf >/dev/null 2>&1 && dnf install -y \"$1\"; }' _ \"$1\" || status=$?; rm -f \"$1\"; if [ \"$status\" -eq 0 ]; then nohup \"$2\" </dev/null >/dev/null 2>&1 & fi",
+                temp_path.as_os_str(),
+                current_exe.as_os_str(),
+            )?;
 
             app.state::<TrayState>()
                 .is_quitting
@@ -666,6 +713,7 @@ async fn install_release_update(
             return Ok(());
         }
 
+        let _ = std::fs::remove_file(&temp_path);
         return Err("Unsupported Linux installer package".to_string());
     }
 
@@ -780,6 +828,7 @@ pub fn run() {
             youtube_fetch_page,
             youtube_fetch_live_chat,
             get_update_platform_info,
+            fetch_latest_release,
             install_release_update
         ])
         .run(tauri::generate_context!())
