@@ -80,7 +80,16 @@ jobs:
             patchelf \
             libfuse2 \
             rpm \
-            xdg-utils
+            xdg-utils \
+            appstream
+
+      - name: Prepare and validate Linux packaging files
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          chmod +x src-tauri/linux/postinst.sh src-tauri/linux/postrm.sh
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('src-tauri/linux/com.notifychat.streamer.metainfo.xml')"
+          appstreamcli validate --no-net src-tauri/linux/com.notifychat.streamer.metainfo.xml || true
 
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps

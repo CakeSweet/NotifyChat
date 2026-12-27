@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.notifychat.streamer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>NotifyChat</name>
+  <summary>Private Twitch and YouTube live chat alert monitor with sound cues and screen overlays</summary>
+  <summary xml:lang="pt_BR">Monitor privado de alertas sonoros e popups para chats da Twitch e YouTube</summary>
+  <developer id="com.notifychat">
+    <name>NotifyChat</name>
+  </developer>
+  <url type="homepage">https://github.com/CakeSweet/NotifyChat</url>
+  <url type="bugtracker">https://github.com/CakeSweet/NotifyChat/issues</url>
+  <launchable type="desktop-id">NotifyChat.desktop</launchable>
+  <provides>
+    <binary>notifychat</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Network</category>
+    <category>Chat</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>twitch</keyword>
+    <keyword>youtube</keyword>
+    <keyword>chat</keyword>
+    <keyword>alerts</keyword>
+    <keyword>streamer</keyword>
+    <keyword>overlay</keyword>
+    <keyword>notifications</keyword>
+  </keywords>
+  <description>
+    <p>NotifyChat is a desktop alert console for streamers that monitors Twitch and YouTube live chat in real time, triggering customizable sound cues and floating on-screen popup overlays without requiring login.</p>
+    <p xml:lang="pt_BR">O NotifyChat é um console de alertas para streamers que monitora os chats da Twitch e do YouTube em tempo real, disparando sons personalizáveis e notificações flutuantes na tela sem exigir login.</p>
+  </description>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.10" date="2026-12-27" />
+    <release version="0.1.9" date="2026-12-27" />
+  </releases>
+</component>
