@@ -56,6 +56,8 @@ jobs:
         run: |
           if [ ! -f src-tauri/Cargo.lock ]; then
             cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+          else
+            cargo update -p tauri --manifest-path src-tauri/Cargo.toml
           fi
 
       - name: Rust cache
