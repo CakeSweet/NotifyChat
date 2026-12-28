@@ -136,3 +136,63 @@ jobs:
           prerelease: false
           updaterJsonPreferNsis: true
           args: ${{ steps.updater.outputs.args }}
+
+      - name: Check itch.io API key
+        id: itch
+        shell: bash
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: |
+          if [ -n "$BUTLER_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "BUTLER_API_KEY not configured; skipping itch.io upload."
+          fi
+
+      - name: Setup itch.io Butler CLI
+        if: steps.itch.outputs.enabled == 'true'
+        uses: remarkablegames/setup-butler@v3
+
+      - name: Publish installers to itch.io
+        if: steps.itch.outputs.enabled == 'true'
+        shell: bash
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.release.outputs.tag }}"
+          VERSION="${VERSION#v}"
+          TARGET="cakesweetz/notifychat"
+
+          rm -rf itch-staging
+          mkdir -p itch-staging
+
+          push_single() {
+            local file="$1"
+            local channel="$2"
+            local stage="itch-staging/${channel}"
+            if [ -z "$file" ] || [ ! -f "$file" ]; then
+              echo "Skipping ${channel}: installer file not found."
+              return 0
+            fi
+            mkdir -p "$stage"
+            cp -p "$file" "$stage/"
+            echo "Uploading $file -> ${TARGET}:${channel} (v${VERSION})"
+            butler push "$stage" "${TARGET}:${channel}" --userversion "$VERSION"
+          }
+
+          if [ "${{ matrix.label }}" = "windows" ]; then
+            EXE=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -type f -name '*.exe' ! -name '*.sig' | head -n 1 || true)
+            test -n "$EXE"
+            push_single "$EXE" "windows"
+          else
+            APPIMAGE=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name '*.sig' | head -n 1 || true)
+            DEB=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' ! -name '*.sig' | head -n 1 || true)
+            RPM=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm' ! -name '*.sig' | head -n 1 || true)
+
+            push_single "$APPIMAGE" "linux-appimage"
+            push_single "$DEB" "linux-deb"
+            push_single "$RPM" "linux-rpm"
+          fi
+
