@@ -202,3 +202,26 @@ export async function listenTauriKickFrame(
   });
 }
 
+export async function getTauriAutostartEnabled(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('get_autostart_enabled');
+}
+
+export async function setTauriAutostartEnabled(enabled: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('set_autostart_enabled', { enabled });
+}
+
+export async function openTauriExternalUrl(url: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
+    await openUrl(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+

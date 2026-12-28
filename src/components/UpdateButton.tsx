@@ -509,22 +509,23 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
 
   const tone =
     state.kind === 'available'
-      ? 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)] hover:bg-[var(--app-accent-soft-hover)]'
+      ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-[var(--app-accent-fg)] hover:bg-[var(--app-accent-hover)] shadow-sm font-semibold'
       : state.kind === 'upToDate'
-        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 font-medium'
         : state.kind === 'error'
-          ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-          : 'border-[var(--app-border)] bg-[var(--app-inset)] text-slate-300 hover:border-[var(--app-border-strong)] hover:text-white';
+          ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 font-medium'
+          : 'border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent-text)] hover:bg-[var(--app-accent-soft-hover)] font-semibold';
 
   return (
     <div className="inline-flex items-center gap-2">
       {currentVersion && (
-        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+        <span className="font-mono text-[11px] font-medium text-slate-300 tabular-nums">
           {tr.updater.currentVersion(currentVersion)}
         </span>
       )}
       <button
         type="button"
+        data-testid="update-button"
         onClick={() => {
           if (state.kind === 'available') {
             if (state.mode === 'auto-tauri') {
@@ -540,10 +541,16 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
         }}
         disabled={busy}
         title={tr.updater.check}
-        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-80 ${tone}`}
+        className={`relative inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors disabled:cursor-wait disabled:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${tone}`}
       >
         <Icon className={`h-3.5 w-3.5 shrink-0 ${busy ? 'animate-spin' : ''}`} />
         <span className="whitespace-nowrap">{label}</span>
+        {state.kind === 'available' && (
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 rounded-full bg-white animate-pulse shrink-0"
+          />
+        )}
       </button>
     </div>
   );

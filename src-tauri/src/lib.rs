@@ -93,10 +93,20 @@ fn get_target_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
         .and_then(|mut monitors| monitors.drain(..).next())
 }
 
+fn get_toast_bounds(
+    monitor: &tauri::Monitor,
+) -> (tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>) {
+    let work = monitor.work_area();
+    if work.size.width > 0 && work.size.height > 0 {
+        (work.position, work.size)
+    } else {
+        (*monitor.position(), *monitor.size())
+    }
+}
+
 fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
     if let Some(monitor) = get_target_monitor(app) {
-        let size = *monitor.size();
-        let position = *monitor.position();
+        let (position, size) = get_toast_bounds(&monitor);
         let pos_changed = window
             .outer_position()
             .map(|cur| cur.x != position.x || cur.y != position.y)
@@ -118,19 +128,52 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(target_os = "linux")]
     {
-        if show {
+        fn apply_linux_toast_hints(window: &WebviewWindow, interactive: bool) {
+            use gtk::prelude::{GtkWindowExt, WidgetExt};
+            if let Ok(gtk_win) = window.gtk_window() {
+                gtk_win.set_skip_taskbar_hint(true);
+                gtk_win.set_skip_pager_hint(true);
+                gtk_win.set_keep_above(true);
+                gtk_win.set_accept_focus(interactive);
+                gtk_win.set_focus_on_map(interactive);
+                gtk_win.set_can_focus(interactive);
+                if !gtk_win.is_mapped() {
+                    gtk_win.set_type_hint(if interactive {
+                        gtk::gdk::WindowTypeHint::Normal
+                    } else {
+                        gtk::gdk::WindowTypeHint::Notification
+                    });
+                }
+                if let Some(gdk_win) = gtk_win.window() {
+                    gdk_win.set_accept_focus(interactive);
+                    gdk_win.set_focus_on_map(interactive);
+                }
+            }
+        }
+
+        let was_visible = window.is_visible().unwrap_or(false);
+        // Set non-focusable hints BEFORE mapping so X11/XWayland WMs (KWin, Mutter, etc.) never steal focus
+        let _ = window.set_focusable(interactive);
+        let _ = window.set_ignore_cursor_events(!interactive);
+        apply_linux_toast_hints(window, interactive);
+
+        if show && !was_visible {
             let _ = window.show();
-            // On GTK/XWayland (e.g. KDE Plasma KWin), apply stacking and input region after mapping
+            // Re-apply stacking and input region after mapping on GTK/XWayland
+            apply_linux_toast_hints(window, interactive);
             let _ = window.set_always_on_top(true);
             let _ = window.set_ignore_cursor_events(!interactive);
             let _ = window.set_focusable(interactive);
             if interactive {
                 let _ = window.set_focus();
             }
-        } else if window.is_visible().unwrap_or(false) {
+        } else if was_visible {
             let _ = window.set_always_on_top(true);
             let _ = window.set_ignore_cursor_events(!interactive);
             let _ = window.set_focusable(interactive);
+            if interactive && show {
+                let _ = window.set_focus();
+            }
         }
     }
 
@@ -240,8 +283,7 @@ fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 
     if let Some(monitor) = get_target_monitor(app) {
         let scale = monitor.scale_factor();
-        let size = monitor.size();
-        let position = monitor.position();
+        let (position, size) = get_toast_bounds(&monitor);
         builder = builder
             .inner_size(size.width as f64 / scale, size.height as f64 / scale)
             .position(position.x as f64 / scale, position.y as f64 / scale);
@@ -958,6 +1000,121 @@ fn kick_start_stream(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const AUTOSTART_REG_VALUE: &str = "NotifyChat";
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("autostart").join("notifychat.desktop"))
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = Command::new("reg.exe")
+            .args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_VALUE])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        return Ok(output.status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(path) = linux_autostart_path() {
+            return Ok(path.exists());
+        }
+        return Ok(false);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let value = format!("\"{}\"", exe.display());
+            let output = Command::new("reg.exe")
+                .args([
+                    "add",
+                    AUTOSTART_REG_KEY,
+                    "/v",
+                    AUTOSTART_REG_VALUE,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &value,
+                    "/f",
+                ])
+                .creation_flags(0x08000000)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Failed to enable autostart: {}", stderr.trim()));
+            }
+            return Ok(true);
+        } else {
+            let output = Command::new("reg.exe")
+                .args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_VALUE, "/f"])
+                .creation_flags(0x08000000)
+                .output()
+                .map_err(|e| e.to_string())?;
+            // Ignore exit code if the value does not exist
+            let _ = output;
+            return Ok(false);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let path = linux_autostart_path()
+            .ok_or_else(|| "Could not determine autostart directory".to_string())?;
+        if enabled {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let exec_path = std::env::var_os("APPIMAGE")
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .ok_or_else(|| "Could not resolve executable path".to_string())?;
+            let desktop_entry = format!(
+                "[Desktop Entry]\nType=Application\nName=NotifyChat\nComment=Private live chat alert monitor\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                exec_path.display()
+            );
+            std::fs::write(&path, desktop_entry).map_err(|e| e.to_string())?;
+            return Ok(true);
+        } else {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            }
+            return Ok(false);
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = enabled;
+        Err("Autostart is only supported on Windows and Linux".to_string())
+    }
+}
+
 #[tauri::command]
 fn get_update_platform_info() -> UpdatePlatformInfo {
     let os = if cfg!(target_os = "windows") {
@@ -1324,6 +1481,8 @@ pub fn run() {
             kick_fetch_channel,
             kick_start_stream,
             kick_stop_stream,
+            get_autostart_enabled,
+            set_autostart_enabled,
             get_update_platform_info,
             fetch_latest_release,
             install_release_update

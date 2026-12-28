@@ -24,6 +24,17 @@ export interface AppTranslations {
     languageLabel: string;
     themes: Record<AppTheme, string>;
   };
+  settings: {
+    buttonLabel: string;
+    heading: string;
+    autostartWindows: string;
+    autostartWindowsHint: string;
+    autostartLinux: string;
+    autostartLinuxHint: string;
+    autostartError: string;
+    discordLabel: string;
+    discordTitle: string;
+  };
   windowControls: {
     minimize: string;
     maximize: string;
@@ -253,6 +264,17 @@ const EN_TRANSLATIONS: AppTranslations = {
       'dark-blue': 'Dark Blue',
       'dark-red': 'Dark Red',
     },
+  },
+  settings: {
+    buttonLabel: 'Settings',
+    heading: 'App Settings',
+    autostartWindows: 'Start with Windows',
+    autostartWindowsHint: 'Launch NotifyChat automatically when you sign in',
+    autostartLinux: 'Start on login',
+    autostartLinuxHint: 'Launch NotifyChat automatically when your session starts',
+    autostartError: 'Could not update startup setting.',
+    discordLabel: 'Discord',
+    discordTitle: 'Join NotifyChat Discord',
   },
   windowControls: {
     minimize: 'Minimize window',
@@ -511,6 +533,17 @@ const PT_TRANSLATIONS: AppTranslations = {
       'dark-blue': 'Azul Escuro',
       'dark-red': 'Vermelho Escuro',
     },
+  },
+  settings: {
+    buttonLabel: 'Configurações',
+    heading: 'Configurações',
+    autostartWindows: 'Iniciar com o Windows',
+    autostartWindowsHint: 'Abrir o NotifyChat automaticamente ao ligar o PC',
+    autostartLinux: 'Iniciar com o sistema',
+    autostartLinuxHint: 'Abrir o NotifyChat automaticamente ao iniciar a sessão',
+    autostartError: 'Não foi possível alterar a inicialização automática.',
+    discordLabel: 'Discord',
+    discordTitle: 'Entrar no Discord do NotifyChat',
   },
   windowControls: {
     minimize: 'Minimizar janela',

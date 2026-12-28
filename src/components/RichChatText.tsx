@@ -50,13 +50,13 @@ const EmoteImage = memo(function EmoteImage({
   return (
     <img
       src={url1x}
-      srcSet={`${url1x} 1x, ${url2x} 2x`}
+      srcSet={url2x !== url1x ? `${url1x} 1x, ${url2x} 2x` : undefined}
       alt={alt}
       title={alt}
       width={size}
       height={size}
       loading={eager ? 'eager' : 'lazy'}
-      decoding="async"
+      decoding={eager ? 'sync' : 'async'}
       draggable={false}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
@@ -98,12 +98,12 @@ const CheermoteToken = memo(function CheermoteToken({
       ) : (
         <img
           src={url1x}
-          srcSet={`${url1x} 1x, ${url2x} 2x`}
+          srcSet={url2x !== url1x ? `${url1x} 1x, ${url2x} 2x` : undefined}
           alt={label}
           width={size}
           height={size}
           loading={eager ? 'eager' : 'lazy'}
-          decoding="async"
+          decoding={eager ? 'sync' : 'async'}
           draggable={false}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
