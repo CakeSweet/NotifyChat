@@ -205,6 +205,11 @@ test('filterMessages and mergeAlertSettings behave deterministically', () => {
   });
   assert.equal(invalidThemeMerged.appTheme, 'dark-purple');
   assert.equal(invalidThemeMerged.language, 'pt');
+
+  const redThemeMerged = mergeAlertSettings(merged, {
+    appTheme: 'dark-red',
+  });
+  assert.equal(redThemeMerged.appTheme, 'dark-red');
 });
 
 test('orderMessages orders newest-first without mutating source array', () => {
@@ -279,9 +284,20 @@ test('filterMessages filters by platform with legacy messages defaulting to twit
       soundIdUsed: null,
       read: false,
     },
+    {
+      id: 'kk',
+      platform: 'kick',
+      author: 'KickViewer',
+      text: 'kekw!',
+      role: 'subscriber',
+      tier: 'standard',
+      timestamp: 4000,
+      soundIdUsed: null,
+      read: false,
+    },
   ];
 
-  assert.equal(filterMessages(messages, '', 'all', 'all').length, 3);
+  assert.equal(filterMessages(messages, '', 'all', 'all').length, 4);
   assert.deepEqual(
     filterMessages(messages, '', 'all', 'twitch').map((m) => m.id),
     ['legacy', 'tw']
@@ -289,6 +305,10 @@ test('filterMessages filters by platform with legacy messages defaulting to twit
   assert.deepEqual(
     filterMessages(messages, '', 'all', 'youtube').map((m) => m.id),
     ['yt']
+  );
+  assert.deepEqual(
+    filterMessages(messages, '', 'all', 'kick').map((m) => m.id),
+    ['kk']
   );
 });
 

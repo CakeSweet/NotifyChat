@@ -141,3 +141,8 @@ export async function fetchTauriYouTubeLiveChat(
   return invoke<string>('youtube_fetch_live_chat', { apiKey, bodyJson });
 }
 
+export async function fetchTauriKickChannel(slug: string): Promise<string> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('kick_fetch_channel', { slug });
+}
+

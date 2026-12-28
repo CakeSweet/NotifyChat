@@ -53,6 +53,14 @@ import {
   parseLiveChatResponse,
   type YouTubeStatus,
 } from './src/shared/youtubeLive.ts';
+import {
+  buildKickChannelApiUrl,
+  extractKickChatroomId,
+  KICK_PUSHER_WS_URL,
+  normalizeKickChannel,
+  parseKickPusherMessage,
+  type KickStatus,
+} from './src/shared/kickLive.ts';
 import type { ChatPlatform } from './src/shared/chatLogic.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -65,6 +73,7 @@ interface PersistedState {
   settings: AlertSettings;
   twitchChannel: string;
   youtubeInput: string;
+  kickInput: string;
 }
 
 function sanitizeCustomSounds(sounds: unknown): CustomSound[] {
@@ -107,7 +116,8 @@ function loadState(): PersistedState {
         : DEFAULT_SETTINGS;
       const twitchChannel = typeof parsed.twitchChannel === 'string' ? parsed.twitchChannel : '';
       const youtubeInput = typeof parsed.youtubeInput === 'string' ? parsed.youtubeInput : '';
-      return { messages, settings, twitchChannel, youtubeInput };
+      const kickInput = typeof parsed.kickInput === 'string' ? parsed.kickInput : '';
+      return { messages, settings, twitchChannel, youtubeInput, kickInput };
     }
   } catch (err) {
     console.warn('Failed to load persisted state, starting fresh:', err);
@@ -117,6 +127,7 @@ function loadState(): PersistedState {
     settings: { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_SETTINGS.overlay } },
     twitchChannel: '',
     youtubeInput: '',
+    kickInput: '',
   };
 }
 
@@ -217,6 +228,17 @@ async function startServer(): Promise<void> {
     videoId: '',
   };
 
+  let kickSocket: WebSocket | null = null;
+  let kickReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let kickRunToken = 0;
+  const kickSeenIds = new Set<string>();
+  let kickStatus: KickStatus = {
+    state: 'disconnected',
+    input: state.kickInput,
+    channel: '',
+    chatroomId: '',
+  };
+
   const broadcast = (event: WsServerEvent): void => {
     const payload = JSON.stringify(event);
     for (const client of wss.clients) {
@@ -236,6 +258,11 @@ async function startServer(): Promise<void> {
     broadcast({ type: 'youtube:status', status: youtubeStatus });
   };
 
+  const setKickStatus = (next: KickStatus): void => {
+    kickStatus = next;
+    broadcast({ type: 'kick:status', status: kickStatus });
+  };
+
   const broadcastPresence = (): void => {
     broadcast({
       type: 'presence:count',
@@ -244,7 +271,7 @@ async function startServer(): Promise<void> {
   };
 
   const normalizePlatform = (raw: unknown): ChatPlatform =>
-    raw === 'youtube' ? 'youtube' : 'twitch';
+    raw === 'youtube' ? 'youtube' : raw === 'kick' ? 'kick' : 'twitch';
 
   const createAndBroadcastMessage = (
     authorRaw: string,
@@ -687,6 +714,244 @@ async function startServer(): Promise<void> {
     connectToYouTube(state.youtubeInput);
   }
 
+  const disconnectKick = (clearInput = true): void => {
+    kickRunToken += 1;
+    if (kickReconnectTimer) {
+      clearTimeout(kickReconnectTimer);
+      kickReconnectTimer = null;
+    }
+    if (kickSocket) {
+      kickSocket.removeAllListeners();
+      try {
+        kickSocket.close();
+      } catch {
+        // Ignore close errors
+      }
+      kickSocket = null;
+    }
+    kickSeenIds.clear();
+    if (clearInput) {
+      state.kickInput = '';
+      persistState();
+    }
+    setKickStatus({
+      state: 'disconnected',
+      input: state.kickInput,
+      channel: '',
+      chatroomId: '',
+    });
+  };
+
+  const connectToKick = (rawInput: string): { ok: true } | { ok: false; error: string } => {
+    const normalized = normalizeKickChannel(rawInput);
+    if (normalized.valid === false) {
+      return { ok: false, error: normalized.error };
+    }
+
+    disconnectKick(false);
+    const runToken = kickRunToken;
+    state.kickInput = normalized.input;
+    persistState();
+
+    setKickStatus({
+      state: 'connecting',
+      input: normalized.input,
+      channel: normalized.slug || `chatroom ${normalized.directChatroomId ?? ''}`,
+      chatroomId: normalized.directChatroomId ?? '',
+    });
+
+    const isStale = () => runToken !== kickRunToken;
+
+    const openPusherSocket = (chatroomId: string, channelLabel: string): void => {
+      if (isStale()) return;
+      const ws = new WebSocket(KICK_PUSHER_WS_URL);
+      kickSocket = ws;
+      const targetChannel = `chatrooms.${chatroomId}.v2`;
+
+      const connectionTimeout = setTimeout(() => {
+        if (kickSocket === ws && !isStale() && kickStatus.state === 'connecting') {
+          try {
+            ws.close();
+          } catch {
+            // Ignore close errors
+          }
+          const tr = getTranslations(state.settings.language);
+          setKickStatus({
+            state: 'error',
+            input: normalized.input,
+            channel: channelLabel,
+            chatroomId,
+            error: tr.kick.connectFailedError,
+          });
+        }
+      }, 12000);
+
+      ws.on('message', (rawData) => {
+        if (isStale() || kickSocket !== ws) return;
+        const parsed = parseKickPusherMessage(rawData.toString());
+        if (parsed.type === 'connected') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                event: 'pusher:subscribe',
+                data: { auth: '', channel: targetChannel },
+              })
+            );
+          }
+        } else if (parsed.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
+          }
+        } else if (parsed.type === 'subscribed') {
+          clearTimeout(connectionTimeout);
+          setKickStatus({
+            state: 'connected',
+            input: normalized.input,
+            channel: channelLabel,
+            chatroomId,
+          });
+        } else if (parsed.type === 'error') {
+          clearTimeout(connectionTimeout);
+          setKickStatus({
+            state: 'error',
+            input: normalized.input,
+            channel: channelLabel,
+            chatroomId,
+            error: parsed.message,
+          });
+        } else if (parsed.type === 'message') {
+          if (kickSeenIds.has(parsed.id)) return;
+          kickSeenIds.add(parsed.id);
+          if (kickSeenIds.size > 500) {
+            const oldest = kickSeenIds.values().next().value;
+            if (oldest) kickSeenIds.delete(oldest);
+          }
+          createAndBroadcastMessage(
+            parsed.author,
+            parsed.text,
+            parsed.role,
+            'standard',
+            parsed.emotes,
+            0,
+            'kick'
+          );
+        }
+      });
+
+      ws.on('error', () => {
+        clearTimeout(connectionTimeout);
+        if (isStale() || kickSocket !== ws) return;
+        const tr = getTranslations(state.settings.language);
+        setKickStatus({
+          state: 'error',
+          input: normalized.input,
+          channel: channelLabel,
+          chatroomId,
+          error: tr.kick.connectFailedError,
+        });
+      });
+
+      ws.on('close', () => {
+        clearTimeout(connectionTimeout);
+        if (isStale() || kickSocket !== ws) return;
+        kickSocket = null;
+        if (state.kickInput === normalized.input && kickStatus.state === 'connected') {
+          setKickStatus({
+            state: 'connecting',
+            input: normalized.input,
+            channel: channelLabel,
+            chatroomId,
+          });
+          kickReconnectTimer = setTimeout(() => {
+            if (!isStale() && state.kickInput === normalized.input) {
+              openPusherSocket(chatroomId, channelLabel);
+            }
+          }, 3500);
+        } else if (kickStatus.state === 'connecting') {
+          const tr = getTranslations(state.settings.language);
+          setKickStatus({
+            state: 'error',
+            input: normalized.input,
+            channel: channelLabel,
+            chatroomId,
+            error: tr.kick.connectFailedError,
+          });
+        }
+      });
+    };
+
+    if (normalized.directChatroomId) {
+      openPusherSocket(normalized.directChatroomId, `chatroom ${normalized.directChatroomId}`);
+      return { ok: true };
+    }
+
+    const runConnect = async (): Promise<void> => {
+      try {
+        const res = await fetch(buildKickChannelApiUrl(normalized.slug), {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `https://kick.com/${normalized.slug}`,
+          },
+        });
+        if (res.status === 403) {
+          if (!isStale()) {
+            const tr = getTranslations(state.settings.language);
+            setKickStatus({
+              state: 'error',
+              input: normalized.input,
+              channel: normalized.slug,
+              chatroomId: '',
+              error: tr.kick.blockedError,
+            });
+          }
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(`Kick returned HTTP ${res.status}.`);
+        }
+        const json = await res.json();
+        if (isStale()) return;
+
+        const extracted = extractKickChatroomId(json);
+        if (!extracted) {
+          const tr = getTranslations(state.settings.language);
+          setKickStatus({
+            state: 'error',
+            input: normalized.input,
+            channel: normalized.slug,
+            chatroomId: '',
+            error: tr.kick.connectFailedError,
+          });
+          return;
+        }
+
+        openPusherSocket(extracted.chatroomId, extracted.channelSlug || normalized.slug);
+      } catch (err) {
+        if (isStale()) return;
+        const msg = err instanceof Error ? err.message : '';
+        const tr = getTranslations(state.settings.language);
+        const isBlocked =
+          msg.includes('403') || msg.toLowerCase().includes('cloudflare') || msg.toLowerCase().includes('blocked');
+        setKickStatus({
+          state: 'error',
+          input: normalized.input,
+          channel: normalized.slug,
+          chatroomId: '',
+          error: isBlocked ? tr.kick.blockedError : msg || tr.kick.connectFailedError,
+        });
+      }
+    };
+
+    void runConnect();
+    return { ok: true };
+  };
+
+  if (state.kickInput) {
+    connectToKick(state.kickInput);
+  }
+
   const triggerTestAlert = (authorRaw?: string, textRaw?: string, tierRaw?: unknown): OverlayAlertItem => {
     const now = Date.now();
     const tier = normalizeTier(tierRaw);
@@ -731,7 +996,7 @@ async function startServer(): Promise<void> {
       soundId,
       createdAt: now,
       expiresAt: now + state.settings.overlay.durationSeconds * 1000,
-      platform: found.platform === 'youtube' ? 'youtube' : 'twitch',
+      platform: found.platform ?? 'twitch',
     };
     if (found.emotes && found.emotes.length > 0) {
       alert.emotes = found.emotes;
@@ -763,6 +1028,7 @@ async function startServer(): Promise<void> {
       connectedCount: wss.clients.size,
       twitchStatus,
       youtubeStatus,
+      kickStatus,
     };
     ws.send(JSON.stringify(initPayload));
     broadcastPresence();
@@ -833,6 +1099,16 @@ async function startServer(): Promise<void> {
             disconnectYouTube(true);
             break;
           }
+          case 'kick:connect': {
+            if (typeof event.input === 'string') {
+              connectToKick(event.input);
+            }
+            break;
+          }
+          case 'kick:disconnect': {
+            disconnectKick(true);
+            break;
+          }
         }
       } catch (err) {
         console.warn('Invalid WS message ignored:', err);
@@ -846,7 +1122,7 @@ async function startServer(): Promise<void> {
 
   // REST API routes
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, connectedCount: wss.clients.size, twitchStatus, youtubeStatus });
+    res.json({ ok: true, connectedCount: wss.clients.size, twitchStatus, youtubeStatus, kickStatus });
   });
 
   app.get('/api/state', (_req, res) => {
@@ -856,6 +1132,7 @@ async function startServer(): Promise<void> {
       connectedCount: wss.clients.size,
       twitchStatus,
       youtubeStatus,
+      kickStatus,
     });
   });
 
@@ -889,6 +1166,22 @@ async function startServer(): Promise<void> {
   app.post('/api/youtube/disconnect', (_req, res) => {
     disconnectYouTube(true);
     res.json({ ok: true, status: youtubeStatus });
+  });
+
+  app.post('/api/kick/connect', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const inputRaw = typeof body.input === 'string' ? body.input : '';
+    const result = connectToKick(inputRaw);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, status: kickStatus });
+  });
+
+  app.post('/api/kick/disconnect', (_req, res) => {
+    disconnectKick(true);
+    res.json({ ok: true, status: kickStatus });
   });
 
   app.post('/api/messages', (req, res) => {

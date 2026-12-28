@@ -97,11 +97,29 @@ export interface AppTranslations {
     connectFailedError: string;
     noLiveStreamError: string;
   };
+  kick: {
+    heading: string;
+    listeningTo: (channel: string) => string;
+    connectingTo: (channel: string) => string;
+    connectionError: string;
+    notConnected: string;
+    channelInputLabel: string;
+    channelPlaceholder: string;
+    connectingBtn: string;
+    switchChannelBtn: string;
+    connectBtn: string;
+    disconnectBtn: string;
+    emptyInputError: string;
+    invalidInputError: string;
+    connectFailedError: string;
+    blockedError: string;
+  };
   feed: {
     heading: string;
     platformAll: string;
     platformTwitch: string;
     platformYouTube: string;
+    platformKick: string;
     messageSingular: string;
     messagePlural: string;
     unreadSuffix: (count: number) => string;
@@ -233,6 +251,7 @@ const EN_TRANSLATIONS: AppTranslations = {
       'dark-green': 'Dark Green',
       'dark-purple': 'Dark Purple',
       'dark-blue': 'Dark Blue',
+      'dark-red': 'Dark Red',
     },
   },
   windowControls: {
@@ -285,7 +304,7 @@ const EN_TRANSLATIONS: AppTranslations = {
     subtitle:
       'Connect your Twitch channel to hear custom sound alerts and see incoming chat popups on your screen.',
     channelInputLabel: 'Twitch channel name',
-    channelPlaceholder: 'Channel name (e.g. shroud or twitch.tv/name)',
+    channelPlaceholder: 'shroud or twitch.tv/name',
     connectingBtn: 'Connecting...',
     switchChannelBtn: 'Switch Channel',
     connectBtn: 'Connect Twitch',
@@ -302,7 +321,7 @@ const EN_TRANSLATIONS: AppTranslations = {
     connectionError: 'Connection error',
     notConnected: 'Not connected',
     channelInputLabel: 'YouTube channel URL or @handle',
-    channelPlaceholder: 'Channel URL, @handle, or live link',
+    channelPlaceholder: '@handle or live URL',
     connectingBtn: 'Connecting...',
     switchChannelBtn: 'Switch',
     connectBtn: 'Connect Youtube',
@@ -312,11 +331,29 @@ const EN_TRANSLATIONS: AppTranslations = {
     connectFailedError: 'Could not connect to YouTube live chat.',
     noLiveStreamError: 'No active live stream chat found for this channel.',
   },
+  kick: {
+    heading: 'Kick Live Chat',
+    listeningTo: (channel) => `Listening to ${channel}`,
+    connectingTo: (channel) => `Connecting to ${channel}...`,
+    connectionError: 'Connection error',
+    notConnected: 'Not connected',
+    channelInputLabel: 'Kick channel name, URL, or chatroom ID',
+    channelPlaceholder: 'channel, URL, or room ID',
+    connectingBtn: 'Connecting...',
+    switchChannelBtn: 'Switch',
+    connectBtn: 'Connect Kick',
+    disconnectBtn: 'Disconnect',
+    emptyInputError: 'Enter a Kick channel name, URL, or chatroom ID.',
+    invalidInputError: 'Enter a valid Kick channel name, URL, or numeric chatroom ID.',
+    connectFailedError: 'Could not connect to Kick live chat.',
+    blockedError: 'Kick blocked channel lookup. Try pasting the numeric chatroom ID instead.',
+  },
   feed: {
     heading: 'Incoming Chat',
     platformAll: 'All',
     platformTwitch: 'Twitch',
     platformYouTube: 'YouTube',
+    platformKick: 'Kick',
     messageSingular: 'message',
     messagePlural: 'messages',
     unreadSuffix: (count) => `· ${count} unread`,
@@ -335,9 +372,9 @@ const EN_TRANSLATIONS: AppTranslations = {
     waitingTitle: 'Waiting for chat connection',
     noMatchTitle: 'No messages match this filter',
     listeningHint:
-      'New messages from Twitch and YouTube will appear here, play your sound alert, and pop up on your screen.',
+      'New messages from Twitch, YouTube, and Kick will appear here, play your sound alert, and pop up on your screen.',
     waitingHint:
-      'Connect Twitch or YouTube above. Every incoming message will alert you with your custom sound and screen popup.',
+      'Connect Twitch, YouTube, or Kick above. Every incoming message will alert you with your custom sound and screen popup.',
     noMatchHint: 'Try clearing the search query or switching filters back to All.',
     sendTestAlert: 'Send Test Alert',
     unreadBadge: 'Unread',
@@ -472,6 +509,7 @@ const PT_TRANSLATIONS: AppTranslations = {
       'dark-green': 'Verde Escuro',
       'dark-purple': 'Roxo Escuro',
       'dark-blue': 'Azul Escuro',
+      'dark-red': 'Vermelho Escuro',
     },
   },
   windowControls: {
@@ -524,7 +562,7 @@ const PT_TRANSLATIONS: AppTranslations = {
     subtitle:
       'Conecte seu canal da Twitch para ouvir alertas sonoros personalizados e ver popups na sua tela.',
     channelInputLabel: 'Nome do canal da Twitch',
-    channelPlaceholder: 'Nome do canal (ex: shroud ou twitch.tv/nome)',
+    channelPlaceholder: 'shroud ou twitch.tv/nome',
     connectingBtn: 'Conectando...',
     switchChannelBtn: 'Trocar Canal',
     connectBtn: 'Conectar Twitch',
@@ -541,7 +579,7 @@ const PT_TRANSLATIONS: AppTranslations = {
     connectionError: 'Erro na conexão',
     notConnected: 'Desconectado',
     channelInputLabel: 'URL ou @handle do canal do YouTube',
-    channelPlaceholder: 'URL do canal, @handle ou link da live',
+    channelPlaceholder: '@handle ou link da live',
     connectingBtn: 'Conectando...',
     switchChannelBtn: 'Trocar',
     connectBtn: 'Conectar Youtube',
@@ -551,11 +589,29 @@ const PT_TRANSLATIONS: AppTranslations = {
     connectFailedError: 'Não foi possível conectar ao chat ao vivo do YouTube.',
     noLiveStreamError: 'Nenhuma live com chat ativo encontrada nesse canal.',
   },
+  kick: {
+    heading: 'Chat ao Vivo da Kick',
+    listeningTo: (channel) => `Ouvindo ${channel}`,
+    connectingTo: (channel) => `Conectando a ${channel}...`,
+    connectionError: 'Erro na conexão',
+    notConnected: 'Desconectado',
+    channelInputLabel: 'Nome, URL ou ID da sala da Kick',
+    channelPlaceholder: 'canal, URL ou ID da sala',
+    connectingBtn: 'Conectando...',
+    switchChannelBtn: 'Trocar',
+    connectBtn: 'Conectar Kick',
+    disconnectBtn: 'Desconectar',
+    emptyInputError: 'Digite o nome, URL ou ID da sala da Kick.',
+    invalidInputError: 'Use um nome de canal, URL ou ID numérico válido da Kick.',
+    connectFailedError: 'Não foi possível conectar ao chat ao vivo da Kick.',
+    blockedError: 'A Kick bloqueou a consulta do canal. Tente colar o ID numérico da sala.',
+  },
   feed: {
     heading: 'Chat ao Vivo',
     platformAll: 'Todos',
     platformTwitch: 'Twitch',
     platformYouTube: 'YouTube',
+    platformKick: 'Kick',
     messageSingular: 'mensagem',
     messagePlural: 'mensagens',
     unreadSuffix: (count) =>
@@ -575,9 +631,9 @@ const PT_TRANSLATIONS: AppTranslations = {
     waitingTitle: 'Aguardando conexão com o chat',
     noMatchTitle: 'Nenhuma mensagem encontrada para este filtro',
     listeningHint:
-      'Novas mensagens da Twitch e do YouTube aparecerão aqui, tocarão seu alerta sonoro e abrirão um popup na tela.',
+      'Novas mensagens da Twitch, YouTube e Kick aparecerão aqui, tocarão seu alerta sonoro e abrirão um popup na tela.',
     waitingHint:
-      'Conecte a Twitch ou o YouTube acima. Cada mensagem recebida avisará você com som e popup na tela.',
+      'Conecte a Twitch, YouTube ou Kick acima. Cada mensagem recebida avisará você com som e popup na tela.',
     noMatchHint: 'Tente limpar a busca ou voltar os filtros para Todos.',
     sendTestAlert: 'Testar Alerta',
     unreadBadge: 'Não lida',

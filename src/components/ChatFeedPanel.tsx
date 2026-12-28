@@ -21,6 +21,7 @@ import {
 import { getTranslations } from '../shared/i18n';
 import type { TwitchStatus } from '../shared/twitchIrc';
 import type { YouTubeStatus } from '../shared/youtubeLive';
+import type { KickStatus } from '../shared/kickLive';
 import { PlatformIcon } from './PlatformIcon';
 import { BitsBadge, RichChatText } from './RichChatText';
 
@@ -29,6 +30,7 @@ interface ChatFeedPanelProps {
   unreadCount: number;
   twitchStatus: TwitchStatus;
   youtubeStatus: YouTubeStatus;
+  kickStatus: KickStatus;
   loading: boolean;
   language: AppLanguage;
   onDeleteMessage: (messageId: string) => Promise<void>;
@@ -52,6 +54,7 @@ export function ChatFeedPanel({
   unreadCount,
   twitchStatus,
   youtubeStatus,
+  kickStatus,
   loading,
   language,
   onDeleteMessage,
@@ -71,7 +74,9 @@ export function ChatFeedPanel({
   const tr = getTranslations(language);
 
   const isAnyConnected =
-    twitchStatus.state === 'connected' || youtubeStatus.state === 'connected';
+    twitchStatus.state === 'connected' ||
+    youtubeStatus.state === 'connected' ||
+    kickStatus.state === 'connected';
 
   const visibleMessages = useMemo(() => {
     const filtered = filterMessages(messages, searchQuery, roleFilter, platformFilter);
@@ -223,7 +228,7 @@ export function ChatFeedPanel({
           data-testid="platform-filter-group"
           className="flex items-center gap-0.5 rounded-lg bg-[var(--app-inset)] p-0.5 border border-[var(--app-border)] shrink-0"
         >
-          {(['all', 'twitch', 'youtube'] as const).map((plat) => {
+          {(['all', 'twitch', 'youtube', 'kick'] as const).map((plat) => {
             const active = platformFilter === plat;
             return (
               <button
@@ -244,7 +249,9 @@ export function ChatFeedPanel({
                     ? tr.feed.platformAll
                     : plat === 'twitch'
                       ? tr.feed.platformTwitch
-                      : tr.feed.platformYouTube}
+                      : plat === 'youtube'
+                        ? tr.feed.platformYouTube
+                        : tr.feed.platformKick}
                 </span>
               </button>
             );
@@ -344,7 +351,7 @@ export function ChatFeedPanel({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <PlatformIcon
-                        platform={msg.platform === 'youtube' ? 'youtube' : 'twitch'}
+                        platform={msg.platform ?? 'twitch'}
                         className="h-3.5 w-3.5"
                       />
                       <span className="font-display text-xs sm:text-sm font-semibold text-slate-100">

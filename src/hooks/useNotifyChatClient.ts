@@ -17,6 +17,7 @@ import {
 } from '../shared/chatLogic';
 import type { TwitchStatus } from '../shared/twitchIrc';
 import type { YouTubeStatus } from '../shared/youtubeLive';
+import type { KickStatus } from '../shared/kickLive';
 import { getTranslations } from '../shared/i18n';
 import {
   isAudioContextRunning,
@@ -41,6 +42,7 @@ export interface NotifyChatClientState {
   connectionStatus: ConnectionStatus;
   twitchStatus: TwitchStatus;
   youtubeStatus: YouTubeStatus;
+  kickStatus: KickStatus;
   loading: boolean;
   audioUnlocked: boolean;
   lastAlertNotice: string | null;
@@ -52,6 +54,8 @@ export interface NotifyChatClientState {
   disconnectTwitch: () => Promise<void>;
   connectYouTube: (input: string) => Promise<{ ok: boolean; error?: string }>;
   disconnectYouTube: () => Promise<void>;
+  connectKick: (input: string) => Promise<{ ok: boolean; error?: string }>;
+  disconnectKick: () => Promise<void>;
   deleteMessage: (messageId: string) => Promise<void>;
   clearMessages: () => Promise<void>;
   markAsRead: (messageId?: string) => Promise<void>;
@@ -82,6 +86,12 @@ export function useNotifyChatClient(options?: {
     input: '',
     channelTitle: '',
     videoId: '',
+  });
+  const [kickStatus, setKickStatus] = useState<KickStatus>({
+    state: 'disconnected',
+    input: '',
+    channel: '',
+    chatroomId: '',
   });
   const [loading, setLoading] = useState<boolean>(true);
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
@@ -201,6 +211,7 @@ export function useNotifyChatClient(options?: {
           setConnectedCount(payload.connectedCount);
           setTwitchStatus(payload.twitchStatus);
           if (payload.youtubeStatus) setYouTubeStatus(payload.youtubeStatus);
+          if (payload.kickStatus) setKickStatus(payload.kickStatus);
           setLoading(false);
           break;
         case 'chat:message':
@@ -237,6 +248,9 @@ export function useNotifyChatClient(options?: {
         case 'youtube:status':
           setYouTubeStatus(payload.status);
           break;
+        case 'kick:status':
+          setKickStatus(payload.status);
+          break;
       }
     },
     [handleIncomingAlert]
@@ -269,6 +283,7 @@ export function useNotifyChatClient(options?: {
       setSettings(mergeAlertSettings(DEFAULT_SETTINGS, snap.settings));
       setTwitchStatus(snap.twitchStatus);
       setYouTubeStatus(snap.youtubeStatus);
+      setKickStatus(snap.kickStatus);
       setConnectedCount(snap.connectedCount);
       setConnectionStatus('live');
       setLoading(false);
@@ -336,6 +351,7 @@ export function useNotifyChatClient(options?: {
         if (data.settings) setSettings(mergeAlertSettings(DEFAULT_SETTINGS, data.settings));
         if (data.twitchStatus) setTwitchStatus(data.twitchStatus);
         if (data.youtubeStatus) setYouTubeStatus(data.youtubeStatus);
+        if (data.kickStatus) setKickStatus(data.kickStatus);
         if (
           typeof data.connectedCount === 'number' &&
           data.connectedCount > 0 &&
@@ -447,6 +463,39 @@ export function useNotifyChatClient(options?: {
     const sent = await sendWsOrRest({ type: 'youtube:disconnect' });
     if (!sent) {
       await fetch('/api/youtube/disconnect', { method: 'POST' });
+    }
+  }, [sendWsOrRest]);
+
+  const connectKick = useCallback(
+    async (input: string): Promise<{ ok: boolean; error?: string }> => {
+      if (standaloneRef.current) {
+        return standaloneRef.current.connectKick(input);
+      }
+      const response = await fetch('/api/kick/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input }),
+      });
+      const data = (await response.json()) as { error?: string; status?: KickStatus };
+      if (!response.ok) {
+        return { ok: false, error: data.error ?? 'Failed to connect to Kick live chat.' };
+      }
+      if (data.status) {
+        setKickStatus(data.status);
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  const disconnectKick = useCallback(async (): Promise<void> => {
+    if (standaloneRef.current) {
+      standaloneRef.current.disconnectKick();
+      return;
+    }
+    const sent = await sendWsOrRest({ type: 'kick:disconnect' });
+    if (!sent) {
+      await fetch('/api/kick/disconnect', { method: 'POST' });
     }
   }, [sendWsOrRest]);
 
@@ -587,6 +636,7 @@ export function useNotifyChatClient(options?: {
     connectionStatus,
     twitchStatus,
     youtubeStatus,
+    kickStatus,
     loading,
     audioUnlocked,
     lastAlertNotice,
@@ -598,6 +648,8 @@ export function useNotifyChatClient(options?: {
     disconnectTwitch,
     connectYouTube,
     disconnectYouTube,
+    connectKick,
+    disconnectKick,
     deleteMessage,
     clearMessages,
     markAsRead,

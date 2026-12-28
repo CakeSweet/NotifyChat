@@ -1,4 +1,4 @@
-export type ChatPlatform = 'twitch' | 'youtube';
+export type ChatPlatform = 'twitch' | 'youtube' | 'kick';
 export type ChatRole = 'viewer' | 'subscriber' | 'moderator' | 'streamer';
 export type AlertTier = 'standard' | 'priority';
 export type OverlayPosition =
@@ -8,7 +8,7 @@ export type OverlayPosition =
   | 'bottom-right'
   | 'custom';
 export type OverlayTheme = 'studio-dark' | 'frosted-glass' | 'high-contrast';
-export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue';
+export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue' | 'dark-red';
 export type AppLanguage = 'en' | 'pt';
 export type AppView = 'console' | 'overlay';
 
@@ -107,6 +107,7 @@ export type WsServerEvent =
       connectedCount: number;
       twitchStatus: import('./twitchIrc.ts').TwitchStatus;
       youtubeStatus?: import('./youtubeLive.ts').YouTubeStatus;
+      kickStatus?: import('./kickLive.ts').KickStatus;
     }
   | {
       type: 'chat:message';
@@ -143,6 +144,10 @@ export type WsServerEvent =
   | {
       type: 'youtube:status';
       status: import('./youtubeLive.ts').YouTubeStatus;
+    }
+  | {
+      type: 'kick:status';
+      status: import('./kickLive.ts').KickStatus;
     };
 
 export type AlertSettingsPatch = Omit<Partial<AlertSettings>, 'overlay'> & {
@@ -188,6 +193,13 @@ export type WsClientEvent =
     }
   | {
       type: 'youtube:disconnect';
+    }
+  | {
+      type: 'kick:connect';
+      input: string;
+    }
+  | {
+      type: 'kick:disconnect';
     };
 
 export const SOUND_PRESETS: SoundPresetMeta[] = [
@@ -238,6 +250,7 @@ export const APP_THEMES: Array<{
   { id: 'dark-green', label: 'Dark Green', bgHex: '#060F0B', swatchHex: '#34D399' },
   { id: 'dark-purple', label: 'Dark Purple', bgHex: '#0A0714', swatchHex: '#A78BFA' },
   { id: 'dark-blue', label: 'Dark Blue', bgHex: '#070B14', swatchHex: '#38BDF8' },
+  { id: 'dark-red', label: 'Dark Red', bgHex: '#120709', swatchHex: '#F87171' },
 ];
 
 export const APP_LANGUAGES: Array<{ id: AppLanguage; label: string }> = [
@@ -374,7 +387,12 @@ export function filterMessages(
   const normalizedQuery = query.trim().toLowerCase();
   return messages.filter((msg) => {
     if (platformFilter !== 'all') {
-      const msgPlatform: ChatPlatform = msg.platform === 'youtube' ? 'youtube' : 'twitch';
+      const msgPlatform: ChatPlatform =
+        msg.platform === 'youtube'
+          ? 'youtube'
+          : msg.platform === 'kick'
+            ? 'kick'
+            : 'twitch';
       if (msgPlatform !== platformFilter) {
         return false;
       }
@@ -479,7 +497,8 @@ export function mergeAlertSettings(
   const nextAppTheme: AppTheme =
     patch.appTheme === 'dark-green' ||
     patch.appTheme === 'dark-purple' ||
-    patch.appTheme === 'dark-blue'
+    patch.appTheme === 'dark-blue' ||
+    patch.appTheme === 'dark-red'
       ? patch.appTheme
       : current.appTheme;
 

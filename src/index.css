@@ -77,6 +77,29 @@
   --app-glass-border: rgba(52, 211, 153, 0.32);
 }
 
+[data-app-theme="dark-red"] {
+  --app-bg: #120709;
+  --app-surface: #1d0c10;
+  --app-toolbar: #16090c;
+  --app-inset: #0c0406;
+  --app-border: rgba(148, 163, 184, 0.11);
+  --app-border-strong: rgba(148, 163, 184, 0.24);
+  --app-accent: #f87171;
+  --app-accent-hover: #fca5a5;
+  --app-accent-fg: #23060a;
+  --app-accent-soft: rgba(248, 113, 113, 0.15);
+  --app-accent-soft-hover: rgba(248, 113, 113, 0.24);
+  --app-accent-border: rgba(248, 113, 113, 0.56);
+  --app-accent-text: #fca5a5;
+  --app-stage-radial: rgba(185, 28, 28, 0.36);
+  --app-unread-bg: rgba(248, 113, 113, 0.08);
+  --app-row-hover: rgba(69, 20, 28, 0.44);
+  --app-scroll-thumb: rgba(248, 113, 113, 0.56);
+  --app-scroll-thumb-hover: rgba(252, 165, 165, 0.85);
+  --app-glass-bg: rgba(42, 12, 18, 0.68);
+  --app-glass-border: rgba(248, 113, 113, 0.34);
+}
+
 .app-card {
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.035),

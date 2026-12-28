@@ -72,6 +72,7 @@ function NotifyChatApp() {
     connectionStatus,
     twitchStatus,
     youtubeStatus,
+    kickStatus,
     loading,
     audioUnlocked,
     lastAlertNotice,
@@ -82,6 +83,8 @@ function NotifyChatApp() {
     disconnectTwitch,
     connectYouTube,
     disconnectYouTube,
+    connectKick,
+    disconnectKick,
     deleteMessage,
     clearMessages,
     markAsRead,
@@ -378,11 +381,16 @@ function NotifyChatApp() {
               ·
             </span>
             <span className="text-slate-300">
-              {twitchStatus.state === 'connected' || youtubeStatus.state === 'connected'
+              {twitchStatus.state === 'connected' ||
+              youtubeStatus.state === 'connected' ||
+              kickStatus.state === 'connected'
                 ? [
                     twitchStatus.state === 'connected' ? `#${twitchStatus.channel}` : '',
                     youtubeStatus.state === 'connected'
                       ? `YT: ${youtubeStatus.channelTitle || youtubeStatus.input}`
+                      : '',
+                    kickStatus.state === 'connected'
+                      ? `Kick: ${kickStatus.channel || kickStatus.input}`
                       : '',
                   ]
                     .filter(Boolean)
@@ -464,8 +472,10 @@ function NotifyChatApp() {
             <div className="flex-1 flex items-center justify-center p-6">
               <div className="max-w-sm text-center">
                 <p className="font-display text-base font-medium text-slate-200">
-                  {twitchStatus.state === 'connected'
-                    ? tr.hud.listeningTo(twitchStatus.channel)
+                  {twitchStatus.state === 'connected' ||
+                  youtubeStatus.state === 'connected' ||
+                  kickStatus.state === 'connected'
+                    ? tr.feed.heading
                     : tr.hud.waitingForConnection}
                 </p>
                 <p className="mt-1 text-sm text-slate-400">
@@ -497,7 +507,7 @@ function NotifyChatApp() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <PlatformIcon
-                          platform={msg.platform === 'youtube' ? 'youtube' : 'twitch'}
+                          platform={msg.platform ?? 'twitch'}
                           className="h-3.5 w-3.5"
                         />
                         <span className="font-display text-sm font-semibold text-slate-100">
@@ -774,11 +784,14 @@ function NotifyChatApp() {
         <StreamConnectPanel
           twitchStatus={twitchStatus}
           youtubeStatus={youtubeStatus}
+          kickStatus={kickStatus}
           language={settings.language}
           onConnectTwitch={connectTwitch}
           onDisconnectTwitch={disconnectTwitch}
           onConnectYouTube={connectYouTube}
           onDisconnectYouTube={disconnectYouTube}
+          onConnectKick={connectKick}
+          onDisconnectKick={disconnectKick}
         />
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -788,6 +801,7 @@ function NotifyChatApp() {
               unreadCount={unreadCount}
               twitchStatus={twitchStatus}
               youtubeStatus={youtubeStatus}
+              kickStatus={kickStatus}
               loading={loading}
               language={settings.language}
               onDeleteMessage={deleteMessage}

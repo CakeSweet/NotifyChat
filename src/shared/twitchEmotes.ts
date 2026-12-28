@@ -106,6 +106,7 @@ const ALLOWED_CUSTOM_EMOJI_HOSTS = new Set([
   'lh3.googleusercontent.com',
   'static-cdn.jtvnw.net',
   'cdn.7tv.app',
+  'files.kick.com',
 ]);
 
 export function isAllowedCustomEmojiUrl(raw: string): boolean {

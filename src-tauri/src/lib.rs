@@ -470,6 +470,36 @@ async fn youtube_fetch_live_chat(api_key: String, body_json: String) -> Result<S
 }
 
 #[tauri::command]
+async fn kick_fetch_channel(slug: String) -> Result<String, String> {
+    let cleaned = slug.trim().to_ascii_lowercase();
+    if cleaned.is_empty()
+        || cleaned.len() > 50
+        || !cleaned
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Invalid Kick channel name".to_string());
+    }
+    let url = format!("https://kick.com/api/v2/channels/{}", cleaned);
+    let referer = format!("https://kick.com/{}", cleaned);
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("Referer", referer)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response.text().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_update_platform_info() -> UpdatePlatformInfo {
     let os = if cfg!(target_os = "windows") {
         "windows"
@@ -827,6 +857,7 @@ pub fn run() {
             set_tray_language,
             youtube_fetch_page,
             youtube_fetch_live_chat,
+            kick_fetch_channel,
             get_update_platform_info,
             fetch_latest_release,
             install_release_update

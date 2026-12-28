@@ -27,6 +27,23 @@ export const PlatformIcon = memo(function PlatformIcon({
     );
   }
 
+  if (platform === 'kick') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={`shrink-0 ${className}`}
+      >
+        <rect x="1.5" y="1.5" width="21" height="21" rx="4.5" fill="#121212" />
+        <path
+          d="M5.5 4.5H10.5V9.5H12.5V7.5H14.5V4.5H19.5V9.5H17.5V11.5H15.5V12.5H17.5V14.5H19.5V19.5H14.5V16.5H12.5V14.5H10.5V19.5H5.5V4.5Z"
+          fill="#53FC18"
+        />
+      </svg>
+    );
+  }
+
   return (
     <svg
       viewBox="0 0 24 24"
