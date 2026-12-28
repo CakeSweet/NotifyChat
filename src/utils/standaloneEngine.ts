@@ -46,11 +46,9 @@ import {
   type YouTubeStatus,
 } from '../shared/youtubeLive';
 import {
-  buildKickChannelApiUrl,
   extractKickChatroomId,
-  KICK_PUSHER_WS_URL,
   normalizeKickChannel,
-  parseKickPusherMessage,
+  parseKickRealtimeFrames,
   type KickStatus,
 } from '../shared/kickLive';
 import {
@@ -58,6 +56,10 @@ import {
   fetchTauriYouTubeLiveChat,
   fetchTauriYouTubePage,
   isTauriRuntime,
+  listenTauriKickFrame,
+  listenTauriKickStatus,
+  startTauriKickStream,
+  stopTauriKickStream,
 } from './tauriBridge';
 
 const STORAGE_KEY = 'notifychat.standalone.v1';
@@ -76,7 +78,11 @@ function makeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 function sanitizeCustomSounds(sounds: unknown): CustomSound[] {
@@ -247,9 +253,7 @@ export function createStandaloneController(
     channelTitle: '',
     videoId: '',
   };
-  let kickSocket: WebSocket | null = null;
-  let kickReconnectTimer: number | null = null;
-  let kickConnectionTimeout: number | null = null;
+  let kickUnlistenFns: Array<() => void> = [];
   let kickRunToken = 0;
   const kickSeenIds = new Set<string>();
   let kickStatus: KickStatus = {
@@ -727,28 +731,23 @@ export function createStandaloneController(
     return { ok: true };
   };
 
+  const clearKickListeners = () => {
+    const fns = kickUnlistenFns;
+    kickUnlistenFns = [];
+    for (const fn of fns) {
+      try {
+        fn();
+      } catch {
+        // Ignore unlisten errors
+      }
+    }
+  };
+
   const disconnectKick = (clearInput = true) => {
     kickRunToken += 1;
-    if (kickReconnectTimer !== null) {
-      window.clearTimeout(kickReconnectTimer);
-      kickReconnectTimer = null;
-    }
-    if (kickConnectionTimeout !== null) {
-      window.clearTimeout(kickConnectionTimeout);
-      kickConnectionTimeout = null;
-    }
-    if (kickSocket) {
-      const old = kickSocket;
-      kickSocket = null;
-      old.onopen = null;
-      old.onmessage = null;
-      old.onerror = null;
-      old.onclose = null;
-      try {
-        old.close();
-      } catch {
-        // Ignore close errors
-      }
+    clearKickListeners();
+    if (isTauriRuntime()) {
+      void stopTauriKickStream();
     }
     kickSeenIds.clear();
     if (clearInput) {
@@ -790,73 +789,48 @@ export function createStandaloneController(
       chatroomId: normalized.directChatroomId ?? '',
     });
 
+    if (!isTauriRuntime()) {
+      const tr = getTranslations(state.settings.language);
+      setKickStatus({
+        state: 'error',
+        input: normalized.input,
+        channel: normalized.slug || `chatroom ${normalized.directChatroomId ?? ''}`,
+        chatroomId: normalized.directChatroomId ?? '',
+        error: tr.kick.connectFailedError,
+      });
+      return { ok: false, error: tr.kick.connectFailedError };
+    }
+
     const isStale = () => runToken !== kickRunToken;
 
-    const openPusherSocket = (chatroomId: string, channelLabel: string) => {
+    const startNativeStream = async (chatroomId: string, channelLabel: string) => {
       if (isStale()) return;
-      const ws = new WebSocket(KICK_PUSHER_WS_URL);
-      kickSocket = ws;
-      const targetChannel = `chatrooms.${chatroomId}.v2`;
 
-      kickConnectionTimeout = window.setTimeout(() => {
-        if (kickSocket === ws && !isStale() && kickStatus.state === 'connecting') {
-          try {
-            ws.close();
-          } catch {
-            // Ignore close errors
-          }
-          const tr = getTranslations(state.settings.language);
-          setKickStatus({
-            state: 'error',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-            error: tr.kick.connectFailedError,
-          });
+      const unlistenStatus = await listenTauriKickStatus((status) => {
+        if (isStale()) return;
+        if (status.input !== normalized.input || status.chatroomId !== chatroomId) {
+          return;
         }
-      }, 12000);
+        setKickStatus({
+          state: status.state,
+          input: status.input,
+          channel: status.channel || channelLabel,
+          chatroomId: status.chatroomId,
+          ...(status.error ? { error: status.error } : {}),
+        });
+      });
 
-      ws.onmessage = (evt) => {
-        if (isStale() || kickSocket !== ws) return;
-        const parsed = parseKickPusherMessage(String(evt.data));
-        if (parsed.type === 'connected') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                event: 'pusher:subscribe',
-                data: { auth: '', channel: targetChannel },
-              })
-            );
-          }
-        } else if (parsed.type === 'ping') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
-          }
-        } else if (parsed.type === 'subscribed') {
-          if (kickConnectionTimeout !== null) {
-            window.clearTimeout(kickConnectionTimeout);
-            kickConnectionTimeout = null;
-          }
-          setKickStatus({
-            state: 'connected',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-          });
-        } else if (parsed.type === 'error') {
-          if (kickConnectionTimeout !== null) {
-            window.clearTimeout(kickConnectionTimeout);
-            kickConnectionTimeout = null;
-          }
-          setKickStatus({
-            state: 'error',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-            error: parsed.message,
-          });
-        } else if (parsed.type === 'message') {
-          if (kickSeenIds.has(parsed.id)) return;
+      if (isStale()) {
+        unlistenStatus();
+        return;
+      }
+
+      const unlistenFrame = await listenTauriKickFrame((rawFrame) => {
+        if (isStale()) return;
+        const frames = parseKickRealtimeFrames(rawFrame);
+        for (const parsed of frames) {
+          if (parsed.type !== 'message') continue;
+          if (kickSeenIds.has(parsed.id)) continue;
           kickSeenIds.add(parsed.id);
           if (kickSeenIds.size > 500) {
             const oldest = kickSeenIds.values().next().value;
@@ -872,88 +846,35 @@ export function createStandaloneController(
             'kick'
           );
         }
-      };
+      });
 
-      ws.onerror = () => {
-        if (kickConnectionTimeout !== null) {
-          window.clearTimeout(kickConnectionTimeout);
-          kickConnectionTimeout = null;
-        }
-        if (isStale() || kickSocket !== ws) return;
-        const tr = getTranslations(state.settings.language);
-        setKickStatus({
-          state: 'error',
-          input: normalized.input,
-          channel: channelLabel,
-          chatroomId,
-          error: tr.kick.connectFailedError,
-        });
-      };
+      if (isStale()) {
+        unlistenStatus();
+        unlistenFrame();
+        return;
+      }
 
-      ws.onclose = () => {
-        if (kickConnectionTimeout !== null) {
-          window.clearTimeout(kickConnectionTimeout);
-          kickConnectionTimeout = null;
-        }
-        if (isStale() || kickSocket !== ws) return;
-        kickSocket = null;
-        if (state.kickInput === normalized.input && kickStatus.state === 'connected') {
-          setKickStatus({
-            state: 'connecting',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-          });
-          kickReconnectTimer = window.setTimeout(() => {
-            if (!isStale() && state.kickInput === normalized.input) {
-              openPusherSocket(chatroomId, channelLabel);
-            }
-          }, 3500);
-        } else if (kickStatus.state === 'connecting') {
-          const tr = getTranslations(state.settings.language);
-          setKickStatus({
-            state: 'error',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-            error: tr.kick.connectFailedError,
-          });
-        }
-      };
+      kickUnlistenFns = [unlistenStatus, unlistenFrame];
+
+      await startTauriKickStream({
+        chatroomId,
+        channelLabel,
+        input: normalized.input,
+        clientId: makeId(),
+      });
     };
-
-    if (normalized.directChatroomId) {
-      openPusherSocket(normalized.directChatroomId, `chatroom ${normalized.directChatroomId}`);
-      return { ok: true };
-    }
 
     void (async () => {
       try {
-        let rawJson = '';
-        if (isTauriRuntime()) {
-          rawJson = await fetchTauriKickChannel(normalized.slug);
-        } else {
-          const res = await fetch(buildKickChannelApiUrl(normalized.slug), {
-            headers: { Accept: 'application/json' },
-          });
-          if (res.status === 403) {
-            const tr = getTranslations(state.settings.language);
-            if (!isStale()) {
-              setKickStatus({
-                state: 'error',
-                input: normalized.input,
-                channel: normalized.slug,
-                chatroomId: '',
-                error: tr.kick.blockedError,
-              });
-            }
-            return;
-          }
-          if (!res.ok) {
-            throw new Error(`Kick returned HTTP ${res.status}.`);
-          }
-          rawJson = await res.text();
+        if (normalized.directChatroomId) {
+          await startNativeStream(
+            normalized.directChatroomId,
+            `chatroom ${normalized.directChatroomId}`
+          );
+          return;
         }
+
+        const rawJson = await fetchTauriKickChannel(normalized.slug);
         if (isStale()) return;
 
         const extracted = extractKickChatroomId(JSON.parse(rawJson));
@@ -968,19 +889,29 @@ export function createStandaloneController(
           });
           return;
         }
-        openPusherSocket(extracted.chatroomId, extracted.channelSlug || normalized.slug);
+        await startNativeStream(
+          extracted.chatroomId,
+          extracted.channelSlug || normalized.slug
+        );
       } catch (err) {
         if (isStale()) return;
         const msg = err instanceof Error ? err.message : '';
         const tr = getTranslations(state.settings.language);
+        const isNotFound = msg.includes('404');
         const isBlocked =
-          msg.includes('403') || msg.toLowerCase().includes('cloudflare') || msg.toLowerCase().includes('blocked');
+          msg.includes('403') ||
+          msg.toLowerCase().includes('cloudflare') ||
+          msg.toLowerCase().includes('blocked');
         setKickStatus({
           state: 'error',
           input: normalized.input,
           channel: normalized.slug,
           chatroomId: '',
-          error: isBlocked ? tr.kick.blockedError : msg || tr.kick.connectFailedError,
+          error: isNotFound
+            ? `Kick channel "${normalized.slug}" not found.`
+            : isBlocked
+              ? tr.kick.blockedError
+              : msg || tr.kick.connectFailedError,
         });
       }
     })();

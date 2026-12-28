@@ -4,9 +4,11 @@ import {
   buildKickChannelApiUrl,
   buildKickEmoteUrl,
   extractKickChatroomId,
+  extractKickRealtimeToken,
   normalizeKickChannel,
   parseKickEmotesAndText,
   parseKickPusherMessage,
+  parseKickRealtimeFrames,
 } from './kickLive.ts';
 
 test('normalizeKickChannel accepts slug, @handle, URLs, popout URLs, and numeric chatroom IDs', () => {
@@ -173,4 +175,61 @@ test('parseKickPusherMessage parses control events, modern messages with badges,
     role: 'viewer',
     color: null,
   });
+});
+
+test('extractKickRealtimeToken and parseKickRealtimeFrames handle Centrifugo protocol frames', () => {
+  assert.equal(
+    extractKickRealtimeToken({
+      data: { token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid-guest-token' },
+      message: 'success',
+    }),
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid-guest-token'
+  );
+  assert.equal(extractKickRealtimeToken({ data: { token: '' } }), null);
+  assert.equal(extractKickRealtimeToken(null), null);
+
+  const batch = [
+    JSON.stringify({ id: 1, connect: { client: 'c1', version: '6.9.7 PRO', ttl: 2700 } }),
+    JSON.stringify({ id: 2, subscribe: {} }),
+    '{}',
+    JSON.stringify({
+      push: {
+        channel: 'chatrooms.1030228.v2',
+        pub: {
+          data: {
+            event: 'App\\Events\\ChatMessageEvent',
+            data: JSON.stringify({
+              id: 'live-1',
+              content: '[emote:6203622:smokie_mcgreenw]',
+              sender: {
+                username: 'Rocke1',
+                identity: {
+                  color: '#75FD46',
+                  badges: [{ type: 'subscriber', text: 'Subscriber', count: 6 }],
+                },
+              },
+            }),
+          },
+        },
+      },
+    }),
+    JSON.stringify({ id: 3, error: { code: 105, message: 'already subscribed' } }),
+    JSON.stringify({ id: 4, error: { code: 103, message: 'permission denied' } }),
+  ].join('\n');
+
+  const parsed = parseKickRealtimeFrames(batch);
+  assert.equal(parsed.length, 6);
+  assert.deepEqual(parsed[0], { type: 'connected' });
+  assert.deepEqual(parsed[1], { type: 'subscribed', channel: '' });
+  assert.deepEqual(parsed[2], { type: 'ping' });
+  assert.equal(parsed[3].type, 'message');
+  if (parsed[3].type === 'message') {
+    assert.equal(parsed[3].id, 'live-1');
+    assert.equal(parsed[3].author, 'Rocke1');
+    assert.equal(parsed[3].text, 'smokie_mcgreenw');
+    assert.equal(parsed[3].role, 'subscriber');
+    assert.equal(parsed[3].emotes?.length, 1);
+  }
+  assert.deepEqual(parsed[4], { type: 'subscribed', channel: '' });
+  assert.deepEqual(parsed[5], { type: 'error', message: 'permission denied' });
 });

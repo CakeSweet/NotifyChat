@@ -146,3 +146,59 @@ export async function fetchTauriKickChannel(slug: string): Promise<string> {
   return invoke<string>('kick_fetch_channel', { slug });
 }
 
+export async function startTauriKickStream(params: {
+  chatroomId: string;
+  channelLabel: string;
+  input: string;
+  clientId: string;
+}): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('kick_start_stream', params);
+}
+
+export async function stopTauriKickStream(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('kick_stop_stream');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function listenTauriKickStatus(
+  handler: (status: {
+    state: 'disconnected' | 'connecting' | 'connected' | 'error';
+    input: string;
+    channel: string;
+    chatroomId: string;
+    error?: string;
+  }) => void
+): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen('notifychat://kick-status', (evt) => {
+    if (evt.payload && typeof evt.payload === 'object') {
+      handler(
+        evt.payload as {
+          state: 'disconnected' | 'connecting' | 'connected' | 'error';
+          input: string;
+          channel: string;
+          chatroomId: string;
+          error?: string;
+        }
+      );
+    }
+  });
+}
+
+export async function listenTauriKickFrame(
+  handler: (rawFrame: string) => void
+): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<string>('notifychat://kick-frame', (evt) => {
+    if (typeof evt.payload === 'string') {
+      handler(evt.payload);
+    }
+  });
+}
+

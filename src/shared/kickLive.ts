@@ -11,8 +11,16 @@ export interface KickStatus {
   error?: string;
 }
 
-export const KICK_PUSHER_WS_URL =
-  'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=7.6.0&flash=false';
+export const KICK_REALTIME_AUTH_URL =
+  'https://web.kick.com/api/v1/realtime/auth/connection';
+
+export const KICK_REALTIME_WS_URL =
+  'wss://realtime.us-east-1.platform.kick.com/connection/websocket';
+
+export const KICK_REALTIME_FALLBACK_WS_URL =
+  'wss://realtime.us-west-2.platform.kick.com/connection/websocket';
+
+export const KICK_PUSHER_WS_URL = KICK_REALTIME_WS_URL;
 
 const KICK_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,50}$/;
 const KICK_CHATROOM_ID_PATTERN = /^\d{1,16}$/;
@@ -106,6 +114,14 @@ export function extractKickChatroomId(
   const channelSlug =
     typeof rec.slug === 'string' && rec.slug.trim() ? rec.slug.trim() : undefined;
   return channelSlug ? { chatroomId, channelSlug } : { chatroomId };
+}
+
+export function extractKickRealtimeToken(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const rec = payload as Record<string, unknown>;
+  const data = rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null;
+  const token = typeof data?.token === 'string' ? data.token.trim() : typeof rec.token === 'string' ? rec.token.trim() : '';
+  return token.length > 20 ? token : null;
 }
 
 export function parseKickEmotesAndText(rawContent: string): {
@@ -319,4 +335,81 @@ export function parseKickPusherMessage(rawFrame: string): ParsedKickPusherMessag
     parsed.emotes = emotes;
   }
   return parsed;
+}
+
+export function parseKickRealtimeFrames(rawFrame: string): ParsedKickPusherMessage[] {
+  if (!rawFrame || typeof rawFrame !== 'string') return [];
+  const results: ParsedKickPusherMessage[] = [];
+
+  for (const rawLine of rawFrame.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line === '{}') {
+      results.push({ type: 'ping' });
+      continue;
+    }
+
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    // Centrifugo connect reply: { id: 1, connect: { client, version, ttl, ... } }
+    if (obj.connect && typeof obj.connect === 'object') {
+      results.push({ type: 'connected' });
+      continue;
+    }
+
+    // Centrifugo subscribe reply: { id: 2, subscribe: {} }
+    if (obj.subscribe && typeof obj.subscribe === 'object') {
+      results.push({ type: 'subscribed', channel: '' });
+      continue;
+    }
+
+    // Centrifugo refresh reply: { id: N, refresh: { expires, ttl } }
+    if (obj.refresh && typeof obj.refresh === 'object') {
+      results.push({ type: 'other' });
+      continue;
+    }
+
+    // Centrifugo error reply: { id: N, error: { code, message } }
+    if (obj.error && typeof obj.error === 'object') {
+      const errRec = obj.error as Record<string, unknown>;
+      const code = typeof errRec.code === 'number' ? errRec.code : 0;
+      // Code 105 ("already subscribed") is harmless during reconnect races
+      if (code === 105) {
+        results.push({ type: 'subscribed', channel: '' });
+      } else {
+        const message =
+          typeof errRec.message === 'string' && errRec.message
+            ? errRec.message
+            : 'Kick realtime error.';
+        results.push({ type: 'error', message });
+      }
+      continue;
+    }
+
+    // Centrifugo push publication: { push: { channel, pub: { data: { event, data } } } }
+    if (obj.push && typeof obj.push === 'object') {
+      const push = obj.push as Record<string, unknown>;
+      const pub =
+        push.pub && typeof push.pub === 'object'
+          ? (push.pub as Record<string, unknown>)
+          : null;
+      if (pub && pub.data && typeof pub.data === 'object') {
+        results.push(parseKickPusherMessage(JSON.stringify(pub.data)));
+      }
+      continue;
+    }
+
+    // Fallback: legacy Pusher frame
+    if (typeof obj.event === 'string') {
+      results.push(parseKickPusherMessage(line));
+    }
+  }
+
+  return results;
 }

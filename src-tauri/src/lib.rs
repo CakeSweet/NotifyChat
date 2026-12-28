@@ -1,7 +1,8 @@
 use std::io::Write;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -35,6 +36,21 @@ struct TrayState {
     is_quitting: AtomicBool,
     open_item: MenuItem<tauri::Wry>,
     quit_item: MenuItem<tauri::Wry>,
+}
+
+struct KickStreamState {
+    stop_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KickStreamStatusEvent {
+    state: &'static str,
+    input: String,
+    channel: String,
+    chatroom_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -469,6 +485,37 @@ async fn youtube_fetch_live_chat(api_key: String, body_json: String) -> Result<S
     response.text().await.map_err(|e| e.to_string())
 }
 
+const KICK_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn curl_binary() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    }
+}
+
+fn run_curl_hidden(args: &[String]) -> Result<String, String> {
+    let mut cmd = Command::new(curl_binary());
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().map_err(|e| format!("curl unavailable: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("curl failed ({}): {}", output.status, stderr.trim()));
+    }
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    if body.trim().is_empty() {
+        return Err("Empty response from Kick".to_string());
+    }
+    Ok(body)
+}
+
 #[tauri::command]
 async fn kick_fetch_channel(slug: String) -> Result<String, String> {
     let cleaned = slug.trim().to_ascii_lowercase();
@@ -482,21 +529,433 @@ async fn kick_fetch_channel(slug: String) -> Result<String, String> {
     }
     let url = format!("https://kick.com/api/v2/channels/{}", cleaned);
     let referer = format!("https://kick.com/{}", cleaned);
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+    if let Ok(client) = reqwest::Client::builder()
+        .user_agent(KICK_USER_AGENT)
+        .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(&url)
-        .header("Accept", "application/json")
-        .header("Referer", referer)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
+    {
+        if let Ok(response) = client
+            .get(&url)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", &referer)
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                if let Ok(text) = response.text().await {
+                    if text.contains("\"chatroom\"") {
+                        return Ok(text);
+                    }
+                }
+            }
+        }
     }
-    response.text().await.map_err(|e| e.to_string())
+
+    // Fallback to system curl (passes Cloudflare TLS fingerprint check on Kick API v2)
+    let curl_args = vec![
+        "-sS".to_string(),
+        "-L".to_string(),
+        "--fail".to_string(),
+        "--max-time".to_string(),
+        "10".to_string(),
+        "-H".to_string(),
+        "Accept: application/json".to_string(),
+        "-H".to_string(),
+        "Accept-Language: en-US,en;q=0.9".to_string(),
+        "-H".to_string(),
+        format!("User-Agent: {}", KICK_USER_AGENT),
+        "-H".to_string(),
+        format!("Referer: {}", referer),
+        url,
+    ];
+    let body = tauri::async_runtime::spawn_blocking(move || run_curl_hidden(&curl_args))
+        .await
+        .map_err(|e| e.to_string())??;
+    if !body.contains("\"chatroom\"") {
+        return Err("HTTP 403: Kick blocked channel lookup".to_string());
+    }
+    Ok(body)
+}
+
+fn fetch_kick_realtime_token_sync(client_id: &str) -> Result<String, String> {
+    let payload = serde_json::json!({ "client_id": client_id }).to_string();
+    let auth_url = "https://web.kick.com/api/v1/realtime/auth/connection";
+
+    let raw = tauri::async_runtime::block_on(async {
+        let client = reqwest::Client::builder()
+            .user_agent(KICK_USER_AGENT)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let response = client
+            .post(auth_url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("Origin", "https://kick.com")
+            .header("Referer", "https://kick.com/")
+            .body(payload.clone())
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("Kick auth HTTP {}", response.status()));
+        }
+        response.text().await.map_err(|e| e.to_string())
+    });
+
+    let body = match raw {
+        Ok(text) => text,
+        Err(_) => {
+            let curl_args = vec![
+                "-sS".to_string(),
+                "--fail".to_string(),
+                "--max-time".to_string(),
+                "10".to_string(),
+                "-X".to_string(),
+                "POST".to_string(),
+                "-H".to_string(),
+                "Accept: application/json".to_string(),
+                "-H".to_string(),
+                "Content-Type: application/json".to_string(),
+                "-H".to_string(),
+                "Origin: https://kick.com".to_string(),
+                "-H".to_string(),
+                format!("User-Agent: {}", KICK_USER_AGENT),
+                "-d".to_string(),
+                payload,
+                auth_url.to_string(),
+            ];
+            run_curl_hidden(&curl_args)?
+        }
+    };
+
+    let parsed: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let token = parsed
+        .get("data")
+        .and_then(|d| d.get("token"))
+        .and_then(|t| t.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() > 20)
+        .ok_or_else(|| "Kick auth response missing token".to_string())?;
+    Ok(token)
+}
+
+fn emit_kick_status(app: &AppHandle, status: KickStreamStatusEvent) {
+    let _ = app.emit("notifychat://kick-status", status);
+}
+
+fn set_ws_read_timeout(
+    socket: &tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    timeout: Duration,
+) {
+    use tungstenite::stream::MaybeTlsStream;
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => {
+            let _ = stream.set_read_timeout(Some(timeout));
+        }
+        MaybeTlsStream::Rustls(stream) => {
+            let _ = stream.get_ref().set_read_timeout(Some(timeout));
+        }
+        _ => {}
+    }
+}
+
+fn stop_kick_stream_inner(state: &KickStreamState) {
+    if let Ok(mut guard) = state.stop_flag.lock() {
+        if let Some(flag) = guard.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[tauri::command]
+fn kick_stop_stream(state: tauri::State<'_, KickStreamState>) {
+    stop_kick_stream_inner(&state);
+}
+
+#[tauri::command]
+fn kick_start_stream(
+    app: AppHandle,
+    state: tauri::State<'_, KickStreamState>,
+    chatroom_id: String,
+    channel_label: String,
+    input: String,
+    client_id: String,
+) -> Result<(), String> {
+    let room = chatroom_id.trim().to_string();
+    if room.is_empty() || room.len() > 16 || !room.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Invalid Kick chatroom ID".to_string());
+    }
+    let cid = client_id.trim().to_string();
+    if cid.len() < 8
+        || cid.len() > 64
+        || !cid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("Invalid Kick client ID".to_string());
+    }
+
+    stop_kick_stream_inner(&state);
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.stop_flag.lock() {
+        *guard = Some(stop.clone());
+    }
+
+    std::thread::spawn(move || {
+        use tungstenite::client::IntoClientRequest;
+        use tungstenite::Message;
+
+        let endpoints = [
+            "wss://realtime.us-east-1.platform.kick.com/connection/websocket",
+            "wss://realtime.us-west-2.platform.kick.com/connection/websocket",
+        ];
+        let mut endpoint_idx = 0usize;
+        let mut consecutive_failures = 0u32;
+        let target_channel = format!("chatrooms.{}.v2", room);
+
+        while !stop.load(Ordering::SeqCst) {
+            let token = match fetch_kick_realtime_token_sync(&cid) {
+                Ok(t) => t,
+                Err(err) => {
+                    consecutive_failures += 1;
+                    emit_kick_status(
+                        &app,
+                        KickStreamStatusEvent {
+                            state: "error",
+                            input: input.clone(),
+                            channel: channel_label.clone(),
+                            chatroom_id: room.clone(),
+                            error: Some(err),
+                        },
+                    );
+                    if consecutive_failures >= 5 || stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(4));
+                    continue;
+                }
+            };
+
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let ws_url = endpoints[endpoint_idx % endpoints.len()];
+            endpoint_idx = endpoint_idx.wrapping_add(1);
+
+            let mut request = match ws_url.into_client_request() {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_kick_status(
+                        &app,
+                        KickStreamStatusEvent {
+                            state: "error",
+                            input: input.clone(),
+                            channel: channel_label.clone(),
+                            chatroom_id: room.clone(),
+                            error: Some(e.to_string()),
+                        },
+                    );
+                    break;
+                }
+            };
+            request.headers_mut().insert(
+                "Origin",
+                tungstenite::http::HeaderValue::from_static("https://kick.com"),
+            );
+
+            let mut socket = match tungstenite::connect(request) {
+                Ok((s, _)) => s,
+                Err(err) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    consecutive_failures += 1;
+                    emit_kick_status(
+                        &app,
+                        KickStreamStatusEvent {
+                            state: "error",
+                            input: input.clone(),
+                            channel: channel_label.clone(),
+                            chatroom_id: room.clone(),
+                            error: Some(format!("Kick WS error: {err}")),
+                        },
+                    );
+                    if consecutive_failures >= 5 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(4));
+                    continue;
+                }
+            };
+
+            set_ws_read_timeout(&socket, Duration::from_millis(800));
+            let connect_cmd = serde_json::json!({
+                "id": 1,
+                "connect": { "token": token, "name": "js" }
+            })
+            .to_string();
+            if let Err(err) = socket.send(Message::text(connect_cmd)) {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                consecutive_failures += 1;
+                emit_kick_status(
+                    &app,
+                    KickStreamStatusEvent {
+                        state: "error",
+                        input: input.clone(),
+                        channel: channel_label.clone(),
+                        chatroom_id: room.clone(),
+                        error: Some(format!("Kick handshake failed: {err}")),
+                    },
+                );
+                if consecutive_failures >= 5 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(4));
+                continue;
+            }
+
+            let mut next_cmd_id = 3u64;
+            let mut next_refresh_at = Instant::now() + Duration::from_secs(2400);
+            let mut is_connected = false;
+
+            while !stop.load(Ordering::SeqCst) {
+                if is_connected && Instant::now() >= next_refresh_at {
+                    if let Ok(new_token) = fetch_kick_realtime_token_sync(&cid) {
+                        let refresh_cmd = serde_json::json!({
+                            "id": next_cmd_id,
+                            "refresh": { "token": new_token }
+                        })
+                        .to_string();
+                        next_cmd_id += 1;
+                        let _ = socket.send(Message::text(refresh_cmd));
+                        next_refresh_at = Instant::now() + Duration::from_secs(2400);
+                    } else {
+                        next_refresh_at = Instant::now() + Duration::from_secs(60);
+                    }
+                }
+
+                match socket.read() {
+                    Ok(Message::Text(text)) => {
+                        let raw_text = text.to_string();
+                        for line in raw_text.split('\n') {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if trimmed == "{}" {
+                                let _ = socket.send(Message::text("{}"));
+                                continue;
+                            }
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                                if val.get("id").and_then(|v| v.as_u64()) == Some(1)
+                                    && val.get("connect").is_some()
+                                {
+                                    if let Some(ttl) = val
+                                        .get("connect")
+                                        .and_then(|c| c.get("ttl"))
+                                        .and_then(|t| t.as_u64())
+                                    {
+                                        if ttl > 180 {
+                                            next_refresh_at =
+                                                Instant::now() + Duration::from_secs(ttl - 120);
+                                        }
+                                    }
+                                    let sub_cmd = serde_json::json!({
+                                        "id": 2,
+                                        "subscribe": { "channel": target_channel }
+                                    })
+                                    .to_string();
+                                    let _ = socket.send(Message::text(sub_cmd));
+                                    continue;
+                                }
+                                if val.get("id").and_then(|v| v.as_u64()) == Some(2)
+                                    && val.get("subscribe").is_some()
+                                {
+                                    is_connected = true;
+                                    consecutive_failures = 0;
+                                    emit_kick_status(
+                                        &app,
+                                        KickStreamStatusEvent {
+                                            state: "connected",
+                                            input: input.clone(),
+                                            channel: channel_label.clone(),
+                                            chatroom_id: room.clone(),
+                                            error: None,
+                                        },
+                                    );
+                                    continue;
+                                }
+                                if val.get("push").is_some() {
+                                    let _ = app.emit("notifychat://kick-frame", trimmed.to_string());
+                                    continue;
+                                }
+                                if let Some(err_obj) = val.get("error") {
+                                    let code = err_obj.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+                                    if code != 105 {
+                                        let msg = err_obj
+                                            .get("message")
+                                            .and_then(|m| m.as_str())
+                                            .unwrap_or("Kick realtime error")
+                                            .to_string();
+                                        emit_kick_status(
+                                            &app,
+                                            KickStreamStatusEvent {
+                                                state: "error",
+                                                input: input.clone(),
+                                                channel: channel_label.clone(),
+                                                chatroom_id: room.clone(),
+                                                error: Some(msg),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(Message::Ping(payload)) => {
+                        let _ = socket.send(Message::Pong(payload));
+                    }
+                    Ok(Message::Close(_)) => break,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(ref e))
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let _ = socket.close(None);
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if is_connected {
+                emit_kick_status(
+                    &app,
+                    KickStreamStatusEvent {
+                        state: "connecting",
+                        input: input.clone(),
+                        channel: channel_label.clone(),
+                        chatroom_id: room.clone(),
+                        error: None,
+                    },
+                );
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -756,6 +1215,7 @@ async fn install_release_update(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -774,6 +1234,9 @@ pub fn run() {
             pending_reposition: Mutex::new(None),
             repositioning: AtomicBool::new(false),
             generation: std::sync::atomic::AtomicU64::new(0),
+        })
+        .manage(KickStreamState {
+            stop_flag: Mutex::new(None),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -797,6 +1260,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
                     "quit" => {
+                        stop_kick_stream_inner(&app.state::<KickStreamState>());
                         app.state::<TrayState>()
                             .is_quitting
                             .store(true, Ordering::SeqCst);
@@ -858,6 +1322,8 @@ pub fn run() {
             youtube_fetch_page,
             youtube_fetch_live_chat,
             kick_fetch_channel,
+            kick_start_stream,
+            kick_stop_stream,
             get_update_platform_info,
             fetch_latest_release,
             install_release_update

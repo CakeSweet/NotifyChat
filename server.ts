@@ -1,9 +1,15 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+
+const execFileAsync = promisify(execFile);
+const KICK_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 import {
   DEFAULT_SETTINGS,
   INITIAL_SEED_MESSAGES,
@@ -56,9 +62,12 @@ import {
 import {
   buildKickChannelApiUrl,
   extractKickChatroomId,
-  KICK_PUSHER_WS_URL,
+  extractKickRealtimeToken,
+  KICK_REALTIME_AUTH_URL,
+  KICK_REALTIME_FALLBACK_WS_URL,
+  KICK_REALTIME_WS_URL,
   normalizeKickChannel,
-  parseKickPusherMessage,
+  parseKickRealtimeFrames,
   type KickStatus,
 } from './src/shared/kickLive.ts';
 import type { ChatPlatform } from './src/shared/chatLogic.ts';
@@ -714,12 +723,131 @@ async function startServer(): Promise<void> {
     connectToYouTube(state.youtubeInput);
   }
 
-  const disconnectKick = (clearInput = true): void => {
-    kickRunToken += 1;
+  let kickRefreshTimer: NodeJS.Timeout | null = null;
+
+  const clearKickTimers = (): void => {
     if (kickReconnectTimer) {
       clearTimeout(kickReconnectTimer);
       kickReconnectTimer = null;
     }
+    if (kickRefreshTimer) {
+      clearTimeout(kickRefreshTimer);
+      kickRefreshTimer = null;
+    }
+  };
+
+  const fetchKickChannelJson = async (slug: string): Promise<unknown> => {
+    const url = buildKickChannelApiUrl(slug);
+    const referer = `https://kick.com/${encodeURIComponent(slug)}`;
+
+    try {
+      const res = await fetch(url, {
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': KICK_USER_AGENT,
+          Referer: referer,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (text.includes('"chatroom"')) {
+          return JSON.parse(text);
+        }
+      }
+      if (res.status === 404) {
+        throw new Error(`HTTP 404: Kick channel "${slug}" not found.`);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('HTTP 404')) {
+        throw err;
+      }
+      // Fall through to curl fallback (Cloudflare TLS fingerprint bypass)
+    }
+
+    const { stdout } = await execFileAsync(
+      process.platform === 'win32' ? 'curl.exe' : 'curl',
+      [
+        '-sS',
+        '-L',
+        '--fail',
+        '--max-time',
+        '10',
+        '-H',
+        'Accept: application/json',
+        '-H',
+        'Accept-Language: en-US,en;q=0.9',
+        '-H',
+        `User-Agent: ${KICK_USER_AGENT}`,
+        '-H',
+        `Referer: ${referer}`,
+        url,
+      ],
+      { timeout: 12000, maxBuffer: 5 * 1024 * 1024 }
+    );
+    if (!stdout || !stdout.includes('"chatroom"')) {
+      throw new Error('HTTP 403: Kick blocked channel lookup.');
+    }
+    return JSON.parse(stdout);
+  };
+
+  const fetchKickRealtimeToken = async (clientId: string): Promise<string> => {
+    const payload = JSON.stringify({ client_id: clientId });
+    try {
+      const res = await fetch(KICK_REALTIME_AUTH_URL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Origin: 'https://kick.com',
+          Referer: 'https://kick.com/',
+          'User-Agent': KICK_USER_AGENT,
+        },
+        body: payload,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.ok) {
+        const token = extractKickRealtimeToken(await res.json());
+        if (token) return token;
+      }
+    } catch {
+      // Fall through to curl fallback
+    }
+
+    const { stdout } = await execFileAsync(
+      process.platform === 'win32' ? 'curl.exe' : 'curl',
+      [
+        '-sS',
+        '--fail',
+        '--max-time',
+        '10',
+        '-X',
+        'POST',
+        '-H',
+        'Accept: application/json',
+        '-H',
+        'Content-Type: application/json',
+        '-H',
+        'Origin: https://kick.com',
+        '-H',
+        `User-Agent: ${KICK_USER_AGENT}`,
+        '-d',
+        payload,
+        KICK_REALTIME_AUTH_URL,
+      ],
+      { timeout: 12000, maxBuffer: 1024 * 1024 }
+    );
+    const token = extractKickRealtimeToken(JSON.parse(stdout));
+    if (!token) {
+      throw new Error('Kick auth response missing realtime token.');
+    }
+    return token;
+  };
+
+  const disconnectKick = (clearInput = true): void => {
+    kickRunToken += 1;
+    clearKickTimers();
     if (kickSocket) {
       kickSocket.removeAllListeners();
       try {
@@ -761,20 +889,72 @@ async function startServer(): Promise<void> {
     });
 
     const isStale = () => runToken !== kickRunToken;
+    const clientId = crypto.randomUUID();
+    const endpoints = [KICK_REALTIME_WS_URL, KICK_REALTIME_FALLBACK_WS_URL];
+    let endpointIdx = 0;
+    let consecutiveFailures = 0;
 
-    const openPusherSocket = (chatroomId: string, channelLabel: string): void => {
+    const scheduleReconnect = (
+      chatroomId: string,
+      channelLabel: string,
+      delayMs = 3500
+    ): void => {
+      if (isStale() || consecutiveFailures >= 5) return;
+      clearKickTimers();
+      kickReconnectTimer = setTimeout(() => {
+        if (!isStale() && state.kickInput === normalized.input) {
+          void openCentrifugoSocket(chatroomId, channelLabel);
+        }
+      }, delayMs);
+    };
+
+    const openCentrifugoSocket = async (
+      chatroomId: string,
+      channelLabel: string
+    ): Promise<void> => {
       if (isStale()) return;
-      const ws = new WebSocket(KICK_PUSHER_WS_URL);
+
+      let token: string;
+      try {
+        token = await fetchKickRealtimeToken(clientId);
+      } catch (err) {
+        if (isStale()) return;
+        consecutiveFailures += 1;
+        const tr = getTranslations(state.settings.language);
+        setKickStatus({
+          state: 'error',
+          input: normalized.input,
+          channel: channelLabel,
+          chatroomId,
+          error: err instanceof Error ? err.message : tr.kick.connectFailedError,
+        });
+        scheduleReconnect(chatroomId, channelLabel, 4000);
+        return;
+      }
+
+      if (isStale()) return;
+
+      const wsUrl = endpoints[endpointIdx % endpoints.length];
+      endpointIdx = (endpointIdx + 1) % endpoints.length;
+      const ws = new WebSocket(wsUrl, {
+        headers: {
+          Origin: 'https://kick.com',
+          'User-Agent': KICK_USER_AGENT,
+        },
+      });
       kickSocket = ws;
       const targetChannel = `chatrooms.${chatroomId}.v2`;
+      let nextCmdId = 3;
+      let handshakeDone = false;
 
       const connectionTimeout = setTimeout(() => {
-        if (kickSocket === ws && !isStale() && kickStatus.state === 'connecting') {
+        if (kickSocket === ws && !isStale() && !handshakeDone) {
           try {
             ws.close();
           } catch {
             // Ignore close errors
           }
+          consecutiveFailures += 1;
           const tr = getTranslations(state.settings.language);
           setKickStatus({
             state: 'error',
@@ -786,132 +966,169 @@ async function startServer(): Promise<void> {
         }
       }, 12000);
 
+      const scheduleTokenRefresh = (ttlSeconds: number) => {
+        if (kickRefreshTimer) {
+          clearTimeout(kickRefreshTimer);
+          kickRefreshTimer = null;
+        }
+        const waitMs = Math.max(60, ttlSeconds - 120) * 1000;
+        kickRefreshTimer = setTimeout(async () => {
+          if (isStale() || kickSocket !== ws || ws.readyState !== WebSocket.OPEN) return;
+          try {
+            const refreshed = await fetchKickRealtimeToken(clientId);
+            if (!isStale() && kickSocket === ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({ id: nextCmdId++, refresh: { token: refreshed } })
+              );
+              scheduleTokenRefresh(2400);
+            }
+          } catch {
+            scheduleTokenRefresh(180);
+          }
+        }, waitMs);
+      };
+
+      ws.on('open', () => {
+        if (isStale() || kickSocket !== ws) return;
+        ws.send(
+          JSON.stringify({ id: 1, connect: { token, name: 'js' } })
+        );
+      });
+
       ws.on('message', (rawData) => {
         if (isStale() || kickSocket !== ws) return;
-        const parsed = parseKickPusherMessage(rawData.toString());
-        if (parsed.type === 'connected') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                event: 'pusher:subscribe',
-                data: { auth: '', channel: targetChannel },
-              })
+        const rawText = rawData.toString();
+
+        // Check connect ack TTL before dispatching parsed frames
+        for (const line of rawText.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed === '{}') continue;
+          try {
+            const obj = JSON.parse(trimmed) as Record<string, unknown>;
+            if (obj.id === 1 && obj.connect && typeof obj.connect === 'object') {
+              const ttl = (obj.connect as Record<string, unknown>).ttl;
+              if (typeof ttl === 'number' && ttl > 180) {
+                scheduleTokenRefresh(ttl);
+              }
+            }
+          } catch {
+            // Ignore malformed lines
+          }
+        }
+
+        const frames = parseKickRealtimeFrames(rawText);
+        for (const parsed of frames) {
+          if (parsed.type === 'connected') {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  id: 2,
+                  subscribe: { channel: targetChannel },
+                })
+              );
+            }
+          } else if (parsed.type === 'ping') {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send('{}');
+            }
+          } else if (parsed.type === 'subscribed') {
+            handshakeDone = true;
+            consecutiveFailures = 0;
+            clearTimeout(connectionTimeout);
+            setKickStatus({
+              state: 'connected',
+              input: normalized.input,
+              channel: channelLabel,
+              chatroomId,
+            });
+          } else if (parsed.type === 'error') {
+            clearTimeout(connectionTimeout);
+            setKickStatus({
+              state: 'error',
+              input: normalized.input,
+              channel: channelLabel,
+              chatroomId,
+              error: parsed.message,
+            });
+          } else if (parsed.type === 'message') {
+            if (kickSeenIds.has(parsed.id)) continue;
+            kickSeenIds.add(parsed.id);
+            if (kickSeenIds.size > 500) {
+              const oldest = kickSeenIds.values().next().value;
+              if (oldest) kickSeenIds.delete(oldest);
+            }
+            createAndBroadcastMessage(
+              parsed.author,
+              parsed.text,
+              parsed.role,
+              'standard',
+              parsed.emotes,
+              0,
+              'kick'
             );
           }
-        } else if (parsed.type === 'ping') {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
-          }
-        } else if (parsed.type === 'subscribed') {
-          clearTimeout(connectionTimeout);
-          setKickStatus({
-            state: 'connected',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-          });
-        } else if (parsed.type === 'error') {
-          clearTimeout(connectionTimeout);
-          setKickStatus({
-            state: 'error',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-            error: parsed.message,
-          });
-        } else if (parsed.type === 'message') {
-          if (kickSeenIds.has(parsed.id)) return;
-          kickSeenIds.add(parsed.id);
-          if (kickSeenIds.size > 500) {
-            const oldest = kickSeenIds.values().next().value;
-            if (oldest) kickSeenIds.delete(oldest);
-          }
-          createAndBroadcastMessage(
-            parsed.author,
-            parsed.text,
-            parsed.role,
-            'standard',
-            parsed.emotes,
-            0,
-            'kick'
-          );
         }
       });
 
-      ws.on('error', () => {
+      ws.on('error', (err) => {
         clearTimeout(connectionTimeout);
         if (isStale() || kickSocket !== ws) return;
+        consecutiveFailures += 1;
         const tr = getTranslations(state.settings.language);
         setKickStatus({
           state: 'error',
           input: normalized.input,
           channel: channelLabel,
           chatroomId,
-          error: tr.kick.connectFailedError,
+          error: err.message || tr.kick.connectFailedError,
         });
       });
 
       ws.on('close', () => {
         clearTimeout(connectionTimeout);
+        if (kickRefreshTimer) {
+          clearTimeout(kickRefreshTimer);
+          kickRefreshTimer = null;
+        }
         if (isStale() || kickSocket !== ws) return;
         kickSocket = null;
-        if (state.kickInput === normalized.input && kickStatus.state === 'connected') {
+        if (state.kickInput === normalized.input && handshakeDone) {
           setKickStatus({
             state: 'connecting',
             input: normalized.input,
             channel: channelLabel,
             chatroomId,
           });
-          kickReconnectTimer = setTimeout(() => {
-            if (!isStale() && state.kickInput === normalized.input) {
-              openPusherSocket(chatroomId, channelLabel);
-            }
-          }, 3500);
-        } else if (kickStatus.state === 'connecting') {
-          const tr = getTranslations(state.settings.language);
-          setKickStatus({
-            state: 'error',
-            input: normalized.input,
-            channel: channelLabel,
-            chatroomId,
-            error: tr.kick.connectFailedError,
-          });
+          scheduleReconnect(chatroomId, channelLabel, 3500);
+        } else if (state.kickInput === normalized.input && !handshakeDone) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures < 5) {
+            scheduleReconnect(chatroomId, channelLabel, 3500);
+          } else {
+            const tr = getTranslations(state.settings.language);
+            setKickStatus({
+              state: 'error',
+              input: normalized.input,
+              channel: channelLabel,
+              chatroomId,
+              error: tr.kick.connectFailedError,
+            });
+          }
         }
       });
     };
 
     if (normalized.directChatroomId) {
-      openPusherSocket(normalized.directChatroomId, `chatroom ${normalized.directChatroomId}`);
+      void openCentrifugoSocket(
+        normalized.directChatroomId,
+        `chatroom ${normalized.directChatroomId}`
+      );
       return { ok: true };
     }
 
     const runConnect = async (): Promise<void> => {
       try {
-        const res = await fetch(buildKickChannelApiUrl(normalized.slug), {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Referer: `https://kick.com/${normalized.slug}`,
-          },
-        });
-        if (res.status === 403) {
-          if (!isStale()) {
-            const tr = getTranslations(state.settings.language);
-            setKickStatus({
-              state: 'error',
-              input: normalized.input,
-              channel: normalized.slug,
-              chatroomId: '',
-              error: tr.kick.blockedError,
-            });
-          }
-          return;
-        }
-        if (!res.ok) {
-          throw new Error(`Kick returned HTTP ${res.status}.`);
-        }
-        const json = await res.json();
+        const json = await fetchKickChannelJson(normalized.slug);
         if (isStale()) return;
 
         const extracted = extractKickChatroomId(json);
@@ -927,19 +1144,29 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        openPusherSocket(extracted.chatroomId, extracted.channelSlug || normalized.slug);
+        await openCentrifugoSocket(
+          extracted.chatroomId,
+          extracted.channelSlug || normalized.slug
+        );
       } catch (err) {
         if (isStale()) return;
         const msg = err instanceof Error ? err.message : '';
         const tr = getTranslations(state.settings.language);
+        const isNotFound = msg.includes('404') || msg.includes('exit status: 22');
         const isBlocked =
-          msg.includes('403') || msg.toLowerCase().includes('cloudflare') || msg.toLowerCase().includes('blocked');
+          msg.includes('403') ||
+          msg.toLowerCase().includes('cloudflare') ||
+          msg.toLowerCase().includes('blocked');
         setKickStatus({
           state: 'error',
           input: normalized.input,
           channel: normalized.slug,
           chatroomId: '',
-          error: isBlocked ? tr.kick.blockedError : msg || tr.kick.connectFailedError,
+          error: isNotFound
+            ? `Kick channel "${normalized.slug}" not found.`
+            : isBlocked
+              ? tr.kick.blockedError
+              : msg || tr.kick.connectFailedError,
         });
       }
     };
