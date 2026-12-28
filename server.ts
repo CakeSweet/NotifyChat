@@ -29,6 +29,17 @@ import {
 } from './src/shared/twitchIrc.ts';
 import { getTranslations } from './src/shared/i18n.ts';
 import {
+  buildSevenTvEmoteMap,
+  buildSevenTvUserUrl,
+  isValidSevenTvRoomId,
+  mergeThirdPartyEmotes,
+  parseSevenTvEmoteSetPayload,
+  parseSevenTvUserPayload,
+  SEVENTV_GLOBAL_EMOTE_SET_URL,
+  type SevenTvEmote,
+  type SevenTvEmoteMap,
+} from './src/shared/sevenTvEmotes.ts';
+import {
   sanitizeBits,
   sanitizeEmoteSpans,
   type TwitchEmoteSpan,
@@ -148,6 +159,52 @@ async function startServer(): Promise<void> {
   let twitchStatus: TwitchStatus = {
     state: 'disconnected',
     channel: state.twitchChannel,
+  };
+  let sevenTvGlobalEmotes: SevenTvEmote[] = [];
+  let sevenTvGlobalLoaded = false;
+  let sevenTvGlobalInFlight = false;
+  let sevenTvChannelEmotes: SevenTvEmote[] = [];
+  let sevenTvChannelRoomId: string | null = null;
+  let sevenTvGeneration = 0;
+  let sevenTvEmoteMap: SevenTvEmoteMap = new Map();
+
+  const rebuildSevenTvMap = (): void => {
+    sevenTvEmoteMap = buildSevenTvEmoteMap(sevenTvGlobalEmotes, sevenTvChannelEmotes);
+  };
+
+  const ensureSevenTvGlobalEmotes = (): void => {
+    if (sevenTvGlobalLoaded || sevenTvGlobalInFlight) return;
+    sevenTvGlobalInFlight = true;
+    void fetch(SEVENTV_GLOBAL_EMOTE_SET_URL)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!payload) return;
+        sevenTvGlobalEmotes = parseSevenTvEmoteSetPayload(payload);
+        sevenTvGlobalLoaded = true;
+        rebuildSevenTvMap();
+      })
+      .catch(() => {
+        // Non-fatal: 7TV emotes are optional
+      })
+      .finally(() => {
+        sevenTvGlobalInFlight = false;
+      });
+  };
+
+  const ensureSevenTvChannelEmotes = (roomId: string | null | undefined): void => {
+    if (!isValidSevenTvRoomId(roomId) || sevenTvChannelRoomId === roomId) return;
+    sevenTvChannelRoomId = roomId;
+    const gen = ++sevenTvGeneration;
+    void fetch(buildSevenTvUserUrl(roomId))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (gen !== sevenTvGeneration) return;
+        sevenTvChannelEmotes = payload ? parseSevenTvUserPayload(payload) : [];
+        rebuildSevenTvMap();
+      })
+      .catch(() => {
+        // Channel may not have a 7TV account; keep global emotes active
+      });
   };
 
   let youtubePollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -278,6 +335,10 @@ async function startServer(): Promise<void> {
       }
       twitchSocket = null;
     }
+    sevenTvGeneration += 1;
+    sevenTvChannelRoomId = null;
+    sevenTvChannelEmotes = [];
+    rebuildSevenTvMap();
     if (clearChannel) {
       state.twitchChannel = '';
       persistState();
@@ -293,6 +354,7 @@ async function startServer(): Promise<void> {
 
     const channel = normalized.channel;
     disconnectTwitch(false);
+    ensureSevenTvGlobalEmotes();
 
     state.twitchChannel = channel;
     persistState();
@@ -349,13 +411,23 @@ async function startServer(): Promise<void> {
               error: parsed.text || `Unable to join #${channel}.`,
             });
           }
+        } else if (parsed.type === 'roomstate' && parsed.channel === channel) {
+          ensureSevenTvChannelEmotes(parsed.roomId);
         } else if (parsed.type === 'privmsg') {
+          if (parsed.roomId) {
+            ensureSevenTvChannelEmotes(parsed.roomId);
+          }
+          const mergedEmotes = mergeThirdPartyEmotes(
+            parsed.text,
+            parsed.emotes,
+            sevenTvEmoteMap
+          );
           createAndBroadcastMessage(
             parsed.displayName,
             parsed.text,
             parsed.role,
             parsed.isHighlighted ? 'priority' : 'standard',
-            parsed.emotes,
+            mergedEmotes,
             parsed.bits,
             'twitch'
           );

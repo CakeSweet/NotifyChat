@@ -63,3 +63,20 @@ test('parseTwitchIrcLine extracts global/subscriber emotes and bits tags', () =>
   }
 });
 
+test('parseTwitchIrcLine extracts ROOMSTATE and PRIVMSG room-id tags for 7TV lookup', () => {
+  const roomstate =
+    '@emote-only=0;followers-only=-1;room-id=70647828;slow=0 :tmi.twitch.tv ROOMSTATE #shroud';
+  assert.deepEqual(parseTwitchIrcLine(roomstate), {
+    type: 'roomstate',
+    channel: 'shroud',
+    roomId: '70647828',
+  });
+
+  const privmsgWithRoom =
+    '@display-name=Viewer;room-id=70647828 :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #shroud :catJAM';
+  const parsed = parseTwitchIrcLine(privmsgWithRoom);
+  assert.equal(parsed.type, 'privmsg');
+  if (parsed.type === 'privmsg') {
+    assert.equal(parsed.roomId, '70647828');
+  }
+});

@@ -101,6 +101,8 @@ jobs:
           npm run lint
           npx tsx --test src/shared/chatLogic.test.ts
           npx tsx --test src/shared/twitchIrc.test.ts
+          npx tsx --test src/shared/twitchEmotes.test.ts
+          npx tsx --test src/shared/sevenTvEmotes.test.ts
 
       - name: Configure updater signing
         id: updater

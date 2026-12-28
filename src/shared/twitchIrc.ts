@@ -16,9 +16,11 @@ export interface TwitchStatus {
 export type ParsedTwitchIrcLine =
   | { type: 'ping'; target: string }
   | { type: 'joined'; channel: string }
+  | { type: 'roomstate'; channel: string; roomId: string | null }
   | {
       type: 'privmsg';
       channel: string;
+      roomId?: string;
       username: string;
       displayName: string;
       text: string;
@@ -141,8 +143,17 @@ export function parseTwitchIrcLine(rawLine: string): ParsedTwitchIrcLine {
     };
   }
 
+  if (command === 'ROOMSTATE') {
+    const channel = (tokens[1] ?? '').replace(/^#/, '').toLowerCase();
+    const roomId = tags['room-id']?.trim() || null;
+    if (channel) {
+      return { type: 'roomstate', channel, roomId };
+    }
+  }
+
   if (command === 'PRIVMSG') {
     const channel = (tokens[1] ?? '').replace(/^#/, '').toLowerCase();
+    const roomId = tags['room-id']?.trim() || '';
     const username = prefix.split('!')[0] || 'chatter';
     const displayName = tags['display-name']?.trim() || username;
     const role = resolveRoleFromBadges(tags['badges']);
@@ -168,6 +179,9 @@ export function parseTwitchIrcLine(rawLine: string): ParsedTwitchIrcLine {
       isHighlighted,
       color,
     };
+    if (roomId) {
+      parsed.roomId = roomId;
+    }
     if (emotes.length > 0) {
       parsed.emotes = emotes;
     }
