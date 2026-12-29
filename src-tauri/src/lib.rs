@@ -1,8 +1,11 @@
+mod obs_server;
+
 use std::io::Write;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use obs_server::ObsOverlayState;
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -240,7 +243,8 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
     #[cfg(not(target_os = "windows"))]
     let target_bounds = get_target_monitor(app).map(|monitor| get_toast_bounds(&monitor));
 
-    #[cfg(not(target_os = "windows"))]
+    // Always sync position/size through Tauri/tao (only when changed) so WebView2
+    // updates ICoreWebView2Controller::put_Bounds and repaints reliably across monitors.
     if let Some((position, size)) = target_bounds {
         let pos_changed = window
             .outer_position()
@@ -373,11 +377,13 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(target_os = "windows")]
     {
+        // Let Tauri/tao manage click-through, focusability, and transparency mode so we never
+        // clobber DirectComposition/WS_EX_LAYERED state expected by WebView2.
+        let _ = window.set_ignore_cursor_events(!interactive);
+        let _ = window.set_focusable(interactive);
+
         if let Ok(hwnd) = window.hwnd() {
             const GWL_EXSTYLE: i32 = -20;
-            const WS_EX_LAYERED: isize = 0x00080000;
-            const WS_EX_TRANSPARENT: isize = 0x00000020;
-            const WS_EX_TOPMOST: isize = 0x00000008;
             const WS_EX_TOOLWINDOW: isize = 0x00000080;
             const WS_EX_NOACTIVATE: isize = 0x08000000;
             const HWND_TOPMOST: isize = -1;
@@ -386,7 +392,6 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
             const SWP_NOMOVE: u32 = 0x0002;
             const SWP_NOACTIVATE: u32 = 0x0010;
             const SWP_FRAMECHANGED: u32 = 0x0020;
-            const SWP_SHOWWINDOW: u32 = 0x0040;
             const SWP_NOOWNERZORDER: u32 = 0x0200;
 
             extern "system" {
@@ -412,54 +417,40 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
             unsafe {
                 let current_style = GetWindowLongPtrW(raw, GWL_EXSTYLE);
                 let desired_style = if interactive {
-                    (current_style | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW)
-                        & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+                    (current_style | WS_EX_TOOLWINDOW) & !WS_EX_NOACTIVATE
                 } else {
-                    current_style
-                        | WS_EX_LAYERED
-                        | WS_EX_TRANSPARENT
-                        | WS_EX_TOPMOST
-                        | WS_EX_TOOLWINDOW
-                        | WS_EX_NOACTIVATE
+                    current_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
                 };
 
-                let mut flags = SWP_NOOWNERZORDER;
-                if !interactive {
-                    flags |= SWP_NOACTIVATE;
-                }
-                if show {
-                    flags |= SWP_SHOWWINDOW;
-                }
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
                 if desired_style != current_style {
                     SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
                     flags |= SWP_FRAMECHANGED;
                 }
 
-                // Call window.show() AFTER applying WS_EX_NOACTIVATE so Windows does not
-                // steal focus from fullscreen apps while wry/WebView2 still marks its
-                // ICoreWebView2Controller as visible (put_IsVisible(TRUE)).
+                // Call window.show() AFTER setting WS_EX_NOACTIVATE so focus stays in the game
+                // while WebView2 still marks ICoreWebView2Controller as visible (put_IsVisible(TRUE)).
                 if show {
                     let _ = window.show();
                     let style_after = GetWindowLongPtrW(raw, GWL_EXSTYLE);
-                    if style_after != desired_style {
-                        SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
+                    let expected_after = if interactive {
+                        (style_after | WS_EX_TOOLWINDOW) & !WS_EX_NOACTIVATE
+                    } else {
+                        style_after | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                    };
+                    if expected_after != style_after {
+                        SetWindowLongPtrW(raw, GWL_EXSTYLE, expected_after);
                         flags |= SWP_FRAMECHANGED;
                     }
                 }
 
-                let (x, y, cx, cy) = match target_bounds {
-                    Some((pos, size)) => (pos.x, pos.y, size.width as i32, size.height as i32),
-                    None => {
-                        flags |= SWP_NOMOVE | SWP_NOSIZE;
-                        (0, 0, 0, 0)
-                    }
-                };
+                let _ = window.set_always_on_top(true);
 
-                // Re-promote through HWND_NOTOPMOST -> HWND_TOPMOST when showing or when
-                // the foreground fullscreen app sits above our overlay in the topmost band.
+                // Only cycle HWND_NOTOPMOST -> HWND_TOPMOST when a foreground window is genuinely
+                // above our toast in Z-order; doing it unconditionally on every show can drop the
+                // overlay behind fullscreen DirectX/OpenGL/Vulkan games.
                 let fg = GetForegroundWindow();
-                let needs_promote = show || windows_is_fg_above(raw, fg);
-                if needs_promote {
+                if windows_is_fg_above(raw, fg) {
                     SetWindowPos(
                         raw,
                         HWND_NOTOPMOST as *mut std::ffi::c_void,
@@ -474,10 +465,10 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                 SetWindowPos(
                     raw,
                     HWND_TOPMOST as *mut std::ffi::c_void,
-                    x,
-                    y,
-                    cx,
-                    cy,
+                    0,
+                    0,
+                    0,
+                    0,
                     flags,
                 );
 
@@ -485,12 +476,13 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                     let _ = window.set_focus();
                 }
             }
-        } else if show {
-            let _ = window.set_ignore_cursor_events(!interactive);
-            let _ = window.set_focusable(interactive);
-            let _ = window.show();
-            if interactive {
-                let _ = window.set_focus();
+        } else {
+            let _ = window.set_always_on_top(true);
+            if show {
+                let _ = window.show();
+                if interactive {
+                    let _ = window.set_focus();
+                }
             }
         }
     }
@@ -681,6 +673,61 @@ async fn hide_overlay_toast(app: AppHandle, expected_generation: Option<u64>) ->
 #[tauri::command]
 fn get_toast_generation(app: AppHandle) -> u64 {
     app.state::<ToastState>().generation.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+async fn clear_overlay_toast(app: AppHandle) -> Result<(), String> {
+    {
+        let state = app.state::<ToastState>();
+        state.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut pending) = state.pending.lock() {
+            *pending = None;
+        }
+    }
+    if let Some(window) = app.get_webview_window("alert-toast") {
+        let _ = window.emit("overlay-toast-clear", ());
+        let app_for_main = app.clone();
+        app.run_on_main_thread(move || {
+            if !app_for_main.state::<ToastState>().repositioning.load(Ordering::SeqCst) {
+                let _ = window.hide();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_obs_overlay_url(app: AppHandle) -> Result<String, String> {
+    app.try_state::<ObsOverlayState>()
+        .map(|s| s.url())
+        .ok_or_else(|| "OBS overlay server is not running".to_string())
+}
+
+#[tauri::command]
+fn publish_obs_alert(app: AppHandle, alert: serde_json::Value) {
+    if let Some(state) = app.try_state::<ObsOverlayState>() {
+        state.publish_alert(alert);
+    }
+}
+
+#[tauri::command]
+fn update_obs_config(
+    app: AppHandle,
+    config: serde_json::Value,
+    language: String,
+    app_theme: String,
+) {
+    if let Some(state) = app.try_state::<ObsOverlayState>() {
+        state.update_config(config, language, app_theme);
+    }
+}
+
+#[tauri::command]
+fn clear_obs_alerts(app: AppHandle) {
+    if let Some(state) = app.try_state::<ObsOverlayState>() {
+        state.clear_alerts();
+    }
 }
 
 #[tauri::command]
@@ -1751,6 +1798,14 @@ pub fn run() {
             if let Err(err) = create_toast_window(&handle) {
                 eprintln!("Failed to initialize alert toast window: {err}");
             }
+            match ObsOverlayState::start() {
+                Ok(obs_state) => {
+                    app.manage(obs_state);
+                }
+                Err(err) => {
+                    eprintln!("Failed to start OBS overlay server: {err}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1774,6 +1829,11 @@ pub fn run() {
             get_toast_generation,
             take_pending_toast,
             hide_overlay_toast,
+            clear_overlay_toast,
+            get_obs_overlay_url,
+            publish_obs_alert,
+            update_obs_config,
+            clear_obs_alerts,
             start_overlay_reposition,
             take_pending_reposition,
             finish_overlay_reposition,

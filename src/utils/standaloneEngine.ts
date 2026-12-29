@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS,
   INITIAL_SEED_MESSAGES,
+  computeAlertExpiresAt,
   markMessagesRead,
   mergeAlertSettings,
   resolveSoundSelection,
@@ -179,6 +180,7 @@ export interface StandaloneController {
   markAsRead: (messageId?: string) => void;
   triggerTestAlert: (tier?: AlertTier) => void;
   replayMessageAlert: (messageId: string) => void;
+  clearAlerts: () => void;
   updateSettings: (patch: AlertSettingsPatch) => void;
   destroy: () => void;
 }
@@ -377,7 +379,7 @@ export function createStandaloneController(
         tier: message.tier,
         soundId: alertDecision.soundId,
         createdAt: now,
-        expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+        expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
         platform,
       };
       if (message.emotes) {
@@ -399,7 +401,7 @@ export function createStandaloneController(
     }
 
     const targetChannel = normalized.channel;
-    if (viewRole === 'overlay') {
+    if (viewRole !== 'console') {
       channel?.postMessage({
         kind: 'client-command',
         event: { type: 'twitch:connect', channel: targetChannel },
@@ -559,7 +561,7 @@ export function createStandaloneController(
       return { ok: false, error: normalized.error };
     }
 
-    if (viewRole === 'overlay') {
+    if (viewRole !== 'console') {
       channel?.postMessage({
         kind: 'client-command',
         event: { type: 'youtube:connect', input: normalized.input },
@@ -768,7 +770,7 @@ export function createStandaloneController(
       return { ok: false, error: normalized.error };
     }
 
-    if (viewRole === 'overlay') {
+    if (viewRole !== 'console') {
       channel?.postMessage({
         kind: 'client-command',
         event: { type: 'kick:connect', input: normalized.input },
@@ -954,7 +956,7 @@ export function createStandaloneController(
       tier,
       soundId,
       createdAt: now,
-      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
       isTest: true,
     };
 
@@ -979,7 +981,7 @@ export function createStandaloneController(
       tier: found.tier,
       soundId,
       createdAt: now,
-      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
       platform: found.platform ?? 'twitch',
     };
     if (found.emotes && found.emotes.length > 0) {
@@ -990,6 +992,10 @@ export function createStandaloneController(
     }
 
     emitLocalAndPeers({ type: 'alert:triggered', alert });
+  };
+
+  const clearAlerts = () => {
+    emitLocalAndPeers({ type: 'alerts:cleared' });
   };
 
   const updateSettings = (patch: AlertSettingsPatch) => {
@@ -1052,6 +1058,8 @@ export function createStandaloneController(
           connectKick(msg.event.input);
         } else if (msg.event.type === 'kick:disconnect') {
           disconnectKick(true);
+        } else if (msg.event.type === 'alerts:clear') {
+          clearAlerts();
         }
       }
     };
@@ -1118,6 +1126,7 @@ export function createStandaloneController(
     markAsRead,
     triggerTestAlert,
     replayMessageAlert,
+    clearAlerts,
     updateSettings,
     destroy: () => {
       if (viewRole === 'console') {

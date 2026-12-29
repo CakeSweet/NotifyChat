@@ -196,6 +196,13 @@ export interface AppTranslations {
     cardThemes: Record<OverlayTheme, string>;
     displayDuration: string;
     secondsOption: (sec: number) => string;
+    unlimitedOption: string;
+    clearScreenAlerts: string;
+    obsAlertsHeading: string;
+    obsAlertsHint: string;
+    obsAlertsUrlLabel: string;
+    obsAlertsNote: string;
+    obsOpenPreview: string;
     maxStackedAlerts: string;
     alertOption: (count: number) => string;
     showTwitchBadge: string;
@@ -465,6 +472,14 @@ const EN_TRANSLATIONS: AppTranslations = {
     },
     displayDuration: 'Display Duration',
     secondsOption: (sec) => `${sec} seconds`,
+    unlimitedOption: 'Unlimited',
+    clearScreenAlerts: 'Clear screen alerts',
+    obsAlertsHeading: 'OBS Notification Overlay',
+    obsAlertsHint:
+      'Add as a Browser Source (1920 × 1080) to show temporary alert popups on your stream—separate from the chat HUD.',
+    obsAlertsUrlLabel: 'OBS Browser Source URL',
+    obsAlertsNote: 'Transparent background · Momentary popups only',
+    obsOpenPreview: 'Open OBS alert overlay preview',
     maxStackedAlerts: 'Max Stacked Alerts',
     alertOption: (count) => (count === 1 ? '1 alert' : `${count} alerts`),
     showTwitchBadge: 'Show Twitch badge',
@@ -736,6 +751,14 @@ const PT_TRANSLATIONS: AppTranslations = {
     },
     displayDuration: 'Duração na Tela',
     secondsOption: (sec) => `${sec} segundos`,
+    unlimitedOption: 'Ilimitado',
+    clearScreenAlerts: 'Limpar alertas da tela',
+    obsAlertsHeading: 'Overlay de Notificações (OBS)',
+    obsAlertsHint:
+      'Adicione como Fonte de Navegador (1920 × 1080) para exibir os alertas momentâneos na live — separado da HUD de chat.',
+    obsAlertsUrlLabel: 'URL da Fonte de Navegador (OBS)',
+    obsAlertsNote: 'Fundo transparente · Apenas alertas momentâneos',
+    obsOpenPreview: 'Abrir prévia da overlay de alertas para OBS',
     maxStackedAlerts: 'Máx. de Alertas',
     alertOption: (count) => (count === 1 ? '1 alerta' : `${count} alertas`),
     showTwitchBadge: 'Mostrar cargo da Twitch',

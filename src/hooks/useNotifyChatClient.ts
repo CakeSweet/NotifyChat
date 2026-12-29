@@ -28,7 +28,14 @@ import {
   createStandaloneController,
   type StandaloneController,
 } from '../utils/standaloneEngine';
-import { isTauriRuntime, showTauriOverlayToast } from '../utils/tauriBridge';
+import {
+  clearTauriObsAlerts,
+  clearTauriOverlayToast,
+  isTauriRuntime,
+  publishTauriObsAlert,
+  showTauriOverlayToast,
+  syncTauriObsConfig,
+} from '../utils/tauriBridge';
 
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting';
 export type RuntimeTransport = 'server' | 'standalone';
@@ -61,6 +68,7 @@ export interface NotifyChatClientState {
   markAsRead: (messageId?: string) => Promise<void>;
   triggerTestAlert: (tier?: AlertTier) => Promise<void>;
   replayMessageAlert: (messageId: string) => Promise<void>;
+  clearActiveAlerts: () => Promise<void>;
   updateSettings: (patch: AlertSettingsPatch) => Promise<void>;
 }
 
@@ -144,17 +152,16 @@ export function useNotifyChatClient(options?: {
       enqueueOverlayAlert(prev, alert, currentSettings.overlay.maxVisible)
     );
 
-    if (
-      isTauriDesktop &&
-      viewRole === 'console' &&
-      currentSettings.overlay.showOnConsoleScreen
-    ) {
-      void showTauriOverlayToast({
-        alert,
-        config: currentSettings.overlay,
-        language: currentSettings.language,
-        appTheme: currentSettings.appTheme,
-      });
+    if (isTauriDesktop && viewRole === 'console') {
+      void publishTauriObsAlert(alert);
+      if (currentSettings.overlay.showOnConsoleScreen) {
+        void showTauriOverlayToast({
+          alert,
+          config: currentSettings.overlay,
+          language: currentSettings.language,
+          appTheme: currentSettings.appTheme,
+        });
+      }
     }
 
     const isWindowFocused =
@@ -229,6 +236,17 @@ export function useNotifyChatClient(options?: {
         case 'chat:cleared':
           setMessages([]);
           setActiveAlerts([]);
+          if (isTauriDesktop && viewRole === 'console') {
+            void clearTauriObsAlerts();
+            void clearTauriOverlayToast();
+          }
+          break;
+        case 'alerts:cleared':
+          setActiveAlerts([]);
+          if (isTauriDesktop && viewRole === 'console') {
+            void clearTauriObsAlerts();
+            void clearTauriOverlayToast();
+          }
           break;
         case 'chat:read':
           setMessages((prev) => markMessagesRead(prev, payload.messageId));
@@ -253,8 +271,13 @@ export function useNotifyChatClient(options?: {
           break;
       }
     },
-    [handleIncomingAlert]
+    [handleIncomingAlert, isTauriDesktop, viewRole]
   );
+
+  useEffect(() => {
+    if (!isTauriDesktop || viewRole !== 'console' || loading) return;
+    void syncTauriObsConfig(settings.overlay, settings.language, settings.appTheme);
+  }, [isTauriDesktop, viewRole, loading, settings.overlay, settings.language, settings.appTheme]);
 
   useEffect(() => {
     if (activeAlerts.length === 0) return;
@@ -564,6 +587,22 @@ export function useNotifyChatClient(options?: {
     [sendWsOrRest]
   );
 
+  const clearActiveAlerts = useCallback(async (): Promise<void> => {
+    setActiveAlerts([]);
+    if (isTauriDesktop && viewRole === 'console') {
+      void clearTauriObsAlerts();
+      void clearTauriOverlayToast();
+    }
+    if (standaloneRef.current) {
+      standaloneRef.current.clearAlerts();
+      return;
+    }
+    const sent = await sendWsOrRest({ type: 'alerts:clear' });
+    if (!sent) {
+      await fetch('/api/alerts/clear', { method: 'POST' });
+    }
+  }, [isTauriDesktop, viewRole, sendWsOrRest]);
+
   const updateSettings = useCallback(
     async (patch: AlertSettingsPatch): Promise<void> => {
       setSettings((prev) => mergeAlertSettings(prev, patch));
@@ -655,6 +694,7 @@ export function useNotifyChatClient(options?: {
     markAsRead,
     triggerTestAlert,
     replayMessageAlert,
+    clearActiveAlerts,
     updateSettings,
   };
 }

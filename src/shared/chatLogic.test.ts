@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
+  UNLIMITED_DURATION_SECONDS,
   clampCustomPosition,
   clampCustomScale,
   clampCustomWidth,
+  computeAlertExpiresAt,
   computePositionFromDrag,
   countUnreadMessages,
   enqueueOverlayAlert,
@@ -388,4 +390,53 @@ test('custom overlay position helpers clamp, map corners, drag, and nudge cleanl
   assert.equal(mergedSize.overlay.customScale, 1.25);
 });
 
+test('unlimited alert duration preserves default 6s and never expires', () => {
+  assert.equal(DEFAULT_SETTINGS.overlay.durationSeconds, 6);
+  assert.equal(computeAlertExpiresAt(1000, 6), 7000);
+  assert.equal(computeAlertExpiresAt(1000, UNLIMITED_DURATION_SECONDS), 0);
+  assert.equal(computeAlertExpiresAt(1000, -1), 0);
 
+  const unlimitedMerged = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { durationSeconds: UNLIMITED_DURATION_SECONDS },
+  });
+  assert.equal(unlimitedMerged.overlay.durationSeconds, 0);
+
+  const negativeClamped = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { durationSeconds: -5 },
+  });
+  assert.equal(negativeClamped.overlay.durationSeconds, 2);
+
+  const smallPositiveClamped = mergeAlertSettings(DEFAULT_SETTINGS, {
+    overlay: { durationSeconds: 1 },
+  });
+  assert.equal(smallPositiveClamped.overlay.durationSeconds, 2);
+
+  const items: OverlayAlertItem[] = [
+    {
+      id: 'forever',
+      messageId: 'm1',
+      author: 'A',
+      text: 'Pinned',
+      role: 'viewer',
+      tier: 'standard',
+      soundId: null,
+      createdAt: 1000,
+      expiresAt: 0,
+    },
+    {
+      id: 'timed',
+      messageId: 'm2',
+      author: 'B',
+      text: 'Soon gone',
+      role: 'viewer',
+      tier: 'standard',
+      soundId: null,
+      createdAt: 1000,
+      expiresAt: 5000,
+    },
+  ];
+  assert.deepEqual(
+    pruneExpiredAlerts(items, 999999999).map((a) => a.id),
+    ['forever']
+  );
+});

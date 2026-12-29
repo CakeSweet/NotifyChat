@@ -1,18 +1,27 @@
-import { useState } from 'react';
-import { Move } from 'lucide-react';
-import type {
-  AlertSettings,
-  AlertSettingsPatch,
-  OverlayConfig,
-  OverlayPosition,
-  OverlayTheme,
+import { useEffect, useState } from 'react';
+import { Check, Copy, ExternalLink, Move, Trash2 } from 'lucide-react';
+import {
+  OVERLAY_DURATION_OPTIONS,
+  UNLIMITED_DURATION_SECONDS,
+  type AlertSettings,
+  type AlertSettingsPatch,
+  type OverlayConfig,
+  type OverlayPosition,
+  type OverlayTheme,
 } from '../shared/chatLogic';
 import { getTranslations } from '../shared/i18n';
+import {
+  getTauriObsOverlayUrl,
+  openTauriExternalUrl,
+} from '../utils/tauriBridge';
 
 interface OverlayStudioPanelProps {
   settings: AlertSettings;
+  isTauriDesktop?: boolean;
+  hasActiveAlerts?: boolean;
   onUpdateOverlay: (patch: Partial<OverlayConfig>) => Promise<void>;
   onUpdateSettings: (patch: AlertSettingsPatch) => Promise<void>;
+  onClearActiveAlerts?: () => Promise<void>;
   onStartReposition?: () => void;
 }
 
@@ -31,12 +40,59 @@ const CARD_THEME_VALUES: OverlayTheme[] = [
 
 export function OverlayStudioPanel({
   settings,
+  isTauriDesktop = false,
+  hasActiveAlerts = false,
   onUpdateOverlay,
   onUpdateSettings,
+  onClearActiveAlerts,
   onStartReposition,
 }: OverlayStudioPanelProps) {
   const [desktopNoticeError, setDesktopNoticeError] = useState<string | null>(null);
+  const [obsUrl, setObsUrl] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return `${window.location.origin}/?view=alerts`;
+  });
+  const [copiedObsUrl, setCopiedObsUrl] = useState(false);
   const tr = getTranslations(settings.language);
+
+  useEffect(() => {
+    if (!isTauriDesktop) {
+      if (typeof window !== 'undefined') {
+        setObsUrl(`${window.location.origin}/?view=alerts`);
+      }
+      return;
+    }
+    let cancelled = false;
+    void getTauriObsOverlayUrl().then((url) => {
+      if (!cancelled && url) {
+        setObsUrl(url);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isTauriDesktop]);
+
+  const handleCopyObsUrl = async () => {
+    if (!obsUrl) return;
+    try {
+      await navigator.clipboard.writeText(obsUrl);
+      setCopiedObsUrl(true);
+      window.setTimeout(() => setCopiedObsUrl(false), 1800);
+    } catch {
+      const input = document.getElementById('obs-overlay-url-input') as HTMLInputElement | null;
+      input?.select();
+    }
+  };
+
+  const handleOpenObsUrl = () => {
+    if (!obsUrl) return;
+    if (isTauriDesktop) {
+      void openTauriExternalUrl(obsUrl);
+      return;
+    }
+    window.location.href = obsUrl;
+  };
 
   const handleToggleDesktopNotifications = async (enabled: boolean) => {
     setDesktopNoticeError(null);
@@ -218,9 +274,11 @@ export function OverlayStudioPanel({
               }
               className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-sm text-slate-100 font-mono tabular-nums focus:border-[var(--app-accent-border)] focus:outline-none"
             >
-              {[3, 6, 8, 12, 15].map((sec) => (
+              {OVERLAY_DURATION_OPTIONS.map((sec) => (
                 <option key={sec} value={sec}>
-                  {tr.overlayStudio.secondsOption(sec)}
+                  {sec === UNLIMITED_DURATION_SECONDS
+                    ? tr.overlayStudio.unlimitedOption
+                    : tr.overlayStudio.secondsOption(sec)}
                 </option>
               ))}
             </select>
@@ -271,6 +329,83 @@ export function OverlayStudioPanel({
             />
             <span className="text-xs text-slate-300">{tr.overlayStudio.showTimestamp}</span>
           </label>
+
+          {onClearActiveAlerts &&
+            (hasActiveAlerts ||
+              settings.overlay.durationSeconds === UNLIMITED_DURATION_SECONDS) && (
+              <button
+                type="button"
+                data-testid="clear-screen-alerts-btn"
+                onClick={() => void onClearActiveAlerts()}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-[var(--app-border)] bg-[var(--app-inset)] px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-rose-500/40 hover:text-rose-300 transition-colors"
+              >
+                <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{tr.overlayStudio.clearScreenAlerts}</span>
+              </button>
+            )}
+        </div>
+      </div>
+
+      {/* OBS Momentary Notification Overlay */}
+      <div className="space-y-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] p-3.5">
+        <div>
+          <h3 className="text-xs font-semibold text-slate-200">
+            {tr.overlayStudio.obsAlertsHeading}
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-400">
+            {tr.overlayStudio.obsAlertsHint}
+          </p>
+        </div>
+
+        <div>
+          <label
+            htmlFor="obs-overlay-url-input"
+            className="sr-only"
+          >
+            {tr.overlayStudio.obsAlertsUrlLabel}
+          </label>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              id="obs-overlay-url-input"
+              data-testid="obs-overlay-url-input"
+              type="text"
+              readOnly
+              value={obsUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="min-w-0 flex-1 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 font-mono text-xs text-slate-200 focus:border-[var(--app-accent-border)] focus:outline-none"
+            />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="copy-obs-overlay-url-btn"
+                onClick={() => void handleCopyObsUrl()}
+                disabled={!obsUrl}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--app-accent-border)] bg-[var(--app-accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-accent-text)] hover:bg-[var(--app-accent-soft-hover)] disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                {copiedObsUrl ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedObsUrl ? tr.overlayStudio.copied : tr.overlayStudio.copy}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-obs-overlay-url-btn"
+                onClick={handleOpenObsUrl}
+                disabled={!obsUrl}
+                aria-label={tr.overlayStudio.obsOpenPreview}
+                title={tr.overlayStudio.obsOpenPreview}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-[var(--app-border-strong)] hover:text-slate-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{tr.overlayStudio.open}</span>
+              </button>
+            </div>
+          </div>
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            {tr.overlayStudio.obsAlertsNote}
+          </p>
         </div>
       </div>
     </section>

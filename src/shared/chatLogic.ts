@@ -10,7 +10,7 @@ export type OverlayPosition =
 export type OverlayTheme = 'studio-dark' | 'frosted-glass' | 'high-contrast';
 export type AppTheme = 'dark-green' | 'dark-purple' | 'dark-blue' | 'dark-red';
 export type AppLanguage = 'en' | 'pt';
-export type AppView = 'console' | 'overlay';
+export type AppView = 'console' | 'overlay' | 'alerts';
 
 export interface CustomOverlayPosition {
   x: number;
@@ -148,6 +148,9 @@ export type WsServerEvent =
   | {
       type: 'kick:status';
       status: import('./kickLive.ts').KickStatus;
+    }
+  | {
+      type: 'alerts:cleared';
     };
 
 export type AlertSettingsPatch = Omit<Partial<AlertSettings>, 'overlay'> & {
@@ -200,6 +203,9 @@ export type WsClientEvent =
     }
   | {
       type: 'kick:disconnect';
+    }
+  | {
+      type: 'alerts:clear';
     };
 
 export const SOUND_PRESETS: SoundPresetMeta[] = [
@@ -372,8 +378,28 @@ export function enqueueOverlayAlert(
   return next.slice(next.length - limit);
 }
 
+export const UNLIMITED_DURATION_SECONDS = 0;
+export const OVERLAY_DURATION_OPTIONS = [
+  3,
+  6,
+  8,
+  12,
+  15,
+  UNLIMITED_DURATION_SECONDS,
+] as const;
+
+export function computeAlertExpiresAt(
+  createdAt: number,
+  durationSeconds: number
+): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return 0;
+  }
+  return createdAt + Math.round(durationSeconds * 1000);
+}
+
 export function pruneExpiredAlerts(queue: OverlayAlertItem[], now: number): OverlayAlertItem[] {
-  return queue.filter((item) => item.expiresAt > now);
+  return queue.filter((item) => item.expiresAt <= 0 || item.expiresAt > now);
 }
 
 export type ChatSortOrder = 'newest' | 'oldest';
@@ -488,10 +514,20 @@ export function mergeAlertSettings(
     nextOverlay.customScale = clampCustomScale(nextOverlay.customScale);
   }
 
-  nextOverlay.durationSeconds = Math.max(
-    2,
-    Math.min(20, Math.round(nextOverlay.durationSeconds))
-  );
+  if (
+    typeof nextOverlay.durationSeconds === 'number' &&
+    nextOverlay.durationSeconds === UNLIMITED_DURATION_SECONDS
+  ) {
+    nextOverlay.durationSeconds = UNLIMITED_DURATION_SECONDS;
+  } else {
+    const safeDuration = Number.isFinite(nextOverlay.durationSeconds)
+      ? Math.round(nextOverlay.durationSeconds)
+      : current.overlay.durationSeconds;
+    nextOverlay.durationSeconds =
+      safeDuration === UNLIMITED_DURATION_SECONDS
+        ? UNLIMITED_DURATION_SECONDS
+        : Math.max(2, Math.min(20, safeDuration));
+  }
   nextOverlay.maxVisible = Math.max(1, Math.min(6, Math.round(nextOverlay.maxVisible)));
 
   const nextAppTheme: AppTheme =

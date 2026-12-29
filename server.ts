@@ -13,6 +13,7 @@ const KICK_USER_AGENT =
 import {
   DEFAULT_SETTINGS,
   INITIAL_SEED_MESSAGES,
+  computeAlertExpiresAt,
   markMessagesRead,
   mergeAlertSettings,
   resolveSoundSelection,
@@ -341,7 +342,7 @@ async function startServer(): Promise<void> {
         tier: message.tier,
         soundId: alertDecision.soundId,
         createdAt: now,
-        expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+        expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
         platform,
       };
       if (message.emotes) {
@@ -1196,7 +1197,7 @@ async function startServer(): Promise<void> {
       tier,
       soundId,
       createdAt: now,
-      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
       isTest: true,
     };
 
@@ -1222,7 +1223,7 @@ async function startServer(): Promise<void> {
       tier: found.tier,
       soundId,
       createdAt: now,
-      expiresAt: now + state.settings.overlay.durationSeconds * 1000,
+      expiresAt: computeAlertExpiresAt(now, state.settings.overlay.durationSeconds),
       platform: found.platform ?? 'twitch',
     };
     if (found.emotes && found.emotes.length > 0) {
@@ -1298,6 +1299,10 @@ async function startServer(): Promise<void> {
             if (typeof event.messageId === 'string') {
               replayMessageAlert(event.messageId);
             }
+            break;
+          }
+          case 'alerts:clear': {
+            broadcast({ type: 'alerts:cleared' });
             break;
           }
           case 'settings:update': {
@@ -1475,6 +1480,11 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json({ ok: true, alert });
+  });
+
+  app.post('/api/alerts/clear', (_req, res) => {
+    broadcast({ type: 'alerts:cleared' });
+    res.json({ ok: true });
   });
 
   app.put('/api/settings', (req, res) => {

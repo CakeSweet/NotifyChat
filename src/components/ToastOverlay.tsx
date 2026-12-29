@@ -54,6 +54,7 @@ export function ToastOverlay() {
     let disposed = false;
     let unlistenToast: (() => void) | null = null;
     let unlistenReposition: (() => void) | null = null;
+    let unlistenClear: (() => void) | null = null;
 
     const applyPayload = (payload: OverlayToastPayload | null | undefined) => {
       if (!payload || !payload.alert) return;
@@ -101,12 +102,17 @@ export function ToastOverlay() {
           'overlay-reposition-start',
           (event) => applyRepositionPayload(event.payload)
         );
+        const fnClear = await listen('overlay-toast-clear', () => {
+          setAlerts([]);
+        });
         if (disposed) {
           fnToast();
           fnRepo();
+          fnClear();
         } else {
           unlistenToast = fnToast;
           unlistenReposition = fnRepo;
+          unlistenClear = fnClear;
         }
       })
       .catch(() => {
@@ -137,6 +143,7 @@ export function ToastOverlay() {
       disposed = true;
       unlistenToast?.();
       unlistenReposition?.();
+      unlistenClear?.();
     };
   }, []);
 

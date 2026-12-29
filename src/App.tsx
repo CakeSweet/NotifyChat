@@ -10,6 +10,7 @@ import {
 import { OverlayStudioPanel } from './components/OverlayStudioPanel';
 import { SoundAlertPanel } from './components/SoundAlertPanel';
 import { ToastOverlay } from './components/ToastOverlay';
+import { ObsAlertsOverlay } from './components/ObsAlertsOverlay';
 import { PlatformIcon } from './components/PlatformIcon';
 import { RichChatText, BitsBadge } from './components/RichChatText';
 import { StreamConnectPanel } from './components/StreamConnectPanel';
@@ -38,7 +39,10 @@ const DISCORD_INVITE_URL = 'https://discord.gg/A997kr6vCd';
 function parseViewFromLocation(): AppView {
   if (typeof window === 'undefined') return 'console';
   const params = new URLSearchParams(window.location.search);
-  return params.get('view') === 'overlay' ? 'overlay' : 'console';
+  const view = params.get('view');
+  if (view === 'overlay') return 'overlay';
+  if (view === 'alerts') return 'alerts';
+  return 'console';
 }
 
 function isToastViewFromLocation(): boolean {
@@ -47,12 +51,21 @@ function isToastViewFromLocation(): boolean {
   return params.get('view') === 'toast';
 }
 
+function isAlertsViewFromLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('view') === 'alerts';
+}
+
 export default function App() {
   if (isToastViewFromLocation()) {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.add('toast-overlay-view');
     }
     return <ToastOverlay />;
+  }
+  if (isAlertsViewFromLocation()) {
+    return <ObsAlertsOverlay />;
   }
   return <NotifyChatApp />;
 }
@@ -91,6 +104,7 @@ function NotifyChatApp() {
     markAsRead,
     triggerTestAlert,
     replayMessageAlert,
+    clearActiveAlerts,
     updateSettings,
   } = useNotifyChatClient({ playAudio: true, view });
 
@@ -796,8 +810,11 @@ function NotifyChatApp() {
           <div className="lg:col-span-5 space-y-6">
             <OverlayStudioPanel
               settings={settings}
+              isTauriDesktop={isTauriDesktop}
+              hasActiveAlerts={activeAlerts.length > 0}
               onUpdateOverlay={(patch) => updateSettings({ overlay: patch })}
               onUpdateSettings={updateSettings}
+              onClearActiveAlerts={clearActiveAlerts}
               onStartReposition={handleStartReposition}
             />
 

@@ -225,3 +225,57 @@ export async function openTauriExternalUrl(url: string): Promise<boolean> {
   }
 }
 
+export async function clearTauriOverlayToast(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('clear_overlay_toast');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getTauriObsOverlayUrl(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string>('get_obs_overlay_url');
+  } catch {
+    return null;
+  }
+}
+
+export async function publishTauriObsAlert(alert: OverlayAlertItem): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('publish_obs_alert', { alert });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function syncTauriObsConfig(
+  config: OverlayConfig,
+  language: AppLanguage,
+  appTheme: AppTheme
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('update_obs_config', { config, language, appTheme });
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
+
+export async function clearTauriObsAlerts(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('clear_obs_alerts');
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+}
