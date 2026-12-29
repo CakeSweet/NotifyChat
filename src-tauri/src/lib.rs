@@ -34,6 +34,8 @@ struct ToastState {
     repositioning: AtomicBool,
     #[cfg(target_os = "linux")]
     override_redirect: AtomicBool,
+    #[cfg(target_os = "windows")]
+    win_interactive_mode: std::sync::atomic::AtomicU8,
     generation: std::sync::atomic::AtomicU64,
 }
 
@@ -235,6 +237,117 @@ unsafe fn windows_is_fg_above(
     false
 }
 
+#[cfg(target_os = "windows")]
+unsafe fn windows_enforce_toast_styles(raw: *mut std::ffi::c_void, interactive: bool) -> bool {
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+
+    // 32-bit Win32 style masks (compared as u32 to avoid 64-bit sign-extension mismatches).
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_BORDER: u32 = 0x0080_0000;
+    const WS_DLGFRAME: u32 = 0x0040_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+    const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+    const FRAME_STYLE_BITS: u32 = WS_CAPTION
+        | WS_THICKFRAME
+        | WS_BORDER
+        | WS_DLGFRAME
+        | WS_SYSMENU
+        | WS_MINIMIZEBOX
+        | WS_MAXIMIZEBOX;
+
+    const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
+    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+    const WS_EX_STATICEDGE: u32 = 0x0002_0000;
+    const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+    const FRAME_EXSTYLE_BITS: u32 = WS_EX_DLGMODALFRAME
+        | WS_EX_WINDOWEDGE
+        | WS_EX_CLIENTEDGE
+        | WS_EX_STATICEDGE
+        | WS_EX_APPWINDOW;
+
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(
+            hwnd: *mut std::ffi::c_void,
+            index: i32,
+            new_long: isize,
+        ) -> isize;
+    }
+
+    let mut frame_changed = false;
+
+    let current_style = GetWindowLongPtrW(raw, GWL_STYLE) as u32;
+    let desired_style = (current_style & !FRAME_STYLE_BITS) | WS_POPUP;
+    if desired_style != current_style {
+        SetWindowLongPtrW(raw, GWL_STYLE, desired_style as i32 as isize);
+        frame_changed = true;
+    }
+
+    let current_exstyle = GetWindowLongPtrW(raw, GWL_EXSTYLE) as u32;
+    let cleaned_exstyle = (current_exstyle & !FRAME_EXSTYLE_BITS) | WS_EX_TOOLWINDOW;
+    let desired_exstyle = if interactive {
+        cleaned_exstyle & !WS_EX_NOACTIVATE
+    } else {
+        cleaned_exstyle | WS_EX_NOACTIVATE
+    };
+    if desired_exstyle != current_exstyle {
+        SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_exstyle as i32 as isize);
+        frame_changed = true;
+    }
+
+    frame_changed
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn windows_disable_toast_dwm_chrome(raw: *mut std::ffi::c_void) {
+    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    let disable_transitions: i32 = 1;
+    let _ = DwmSetWindowAttribute(
+        raw,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &disable_transitions as *const i32 as *const std::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+
+    let corner_pref: u32 = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        raw,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner_pref as *const u32 as *const std::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+
+    let border_color: u32 = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        raw,
+        DWMWA_BORDER_COLOR,
+        &border_color as *const u32 as *const std::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+}
+
 fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
     #[cfg(target_os = "windows")]
     let target_bounds = windows_get_foreground_fullscreen_bounds(app, window)
@@ -242,6 +355,25 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(not(target_os = "windows"))]
     let target_bounds = get_target_monitor(app).map(|monitor| get_toast_bounds(&monitor));
+
+    // On Windows, strip any non-client frame bits BEFORE measuring/setting outer geometry so
+    // outer_size == inner_size and no classic ToolWindow titlebar or border can appear.
+    #[cfg(target_os = "windows")]
+    let (win_interactive_changed, mut win_frame_changed) = {
+        let target_mode: u8 = if interactive { 2 } else { 1 };
+        let prev_mode = app
+            .state::<ToastState>()
+            .win_interactive_mode
+            .swap(target_mode, Ordering::SeqCst);
+        let changed = prev_mode != target_mode;
+        let frame_changed = if let Ok(hwnd) = window.hwnd() {
+            let raw = hwnd.0 as *mut std::ffi::c_void;
+            unsafe { windows_enforce_toast_styles(raw, interactive) }
+        } else {
+            false
+        };
+        (changed, frame_changed)
+    };
 
     // Always sync position/size through Tauri/tao (only when changed) so WebView2
     // updates ICoreWebView2Controller::put_Bounds and repaints reliably across monitors.
@@ -262,6 +394,7 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     let _ = window.set_skip_taskbar(true);
 
     #[cfg(target_os = "linux")]
@@ -377,15 +510,15 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(target_os = "windows")]
     {
-        // Let Tauri/tao manage click-through, focusability, and transparency mode so we never
-        // clobber DirectComposition/WS_EX_LAYERED state expected by WebView2.
-        let _ = window.set_ignore_cursor_events(!interactive);
-        let _ = window.set_focusable(interactive);
+        // Let Tauri/tao manage click-through, focusability, and transparency mode only when
+        // showing or changing mode so we avoid churning styles on every 750ms topmost tick.
+        if show || win_interactive_changed {
+            let _ = window.set_skip_taskbar(true);
+            let _ = window.set_ignore_cursor_events(!interactive);
+            let _ = window.set_focusable(interactive);
+        }
 
         if let Ok(hwnd) = window.hwnd() {
-            const GWL_EXSTYLE: i32 = -20;
-            const WS_EX_TOOLWINDOW: isize = 0x00000080;
-            const WS_EX_NOACTIVATE: isize = 0x08000000;
             const HWND_TOPMOST: isize = -1;
             const HWND_NOTOPMOST: isize = -2;
             const SWP_NOSIZE: u32 = 0x0001;
@@ -396,12 +529,6 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
             extern "system" {
                 fn GetForegroundWindow() -> *mut std::ffi::c_void;
-                fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
-                fn SetWindowLongPtrW(
-                    hwnd: *mut std::ffi::c_void,
-                    index: i32,
-                    new_long: isize,
-                ) -> isize;
                 fn SetWindowPos(
                     hwnd: *mut std::ffi::c_void,
                     insert_after: *mut std::ffi::c_void,
@@ -415,42 +542,40 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
             let raw = hwnd.0 as *mut std::ffi::c_void;
             unsafe {
-                let current_style = GetWindowLongPtrW(raw, GWL_EXSTYLE);
-                let desired_style = if interactive {
-                    (current_style | WS_EX_TOOLWINDOW) & !WS_EX_NOACTIVATE
-                } else {
-                    current_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                };
-
-                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-                if desired_style != current_style {
-                    SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
-                    flags |= SWP_FRAMECHANGED;
+                // Re-enforce WS_POPUP + frame-free styles after tao's set_focusable/set_ignore_cursor_events.
+                if windows_enforce_toast_styles(raw, interactive) {
+                    win_frame_changed = true;
+                }
+                if show || win_interactive_changed || win_frame_changed {
+                    windows_disable_toast_dwm_chrome(raw);
                 }
 
-                // Call window.show() AFTER setting WS_EX_NOACTIVATE so focus stays in the game
-                // while WebView2 still marks ICoreWebView2Controller as visible (put_IsVisible(TRUE)).
+                // Call window.show() AFTER stripping non-client frame styles and setting
+                // WS_EX_NOACTIVATE so focus stays in the game with zero frame flash.
                 if show {
                     let _ = window.show();
-                    let style_after = GetWindowLongPtrW(raw, GWL_EXSTYLE);
-                    let expected_after = if interactive {
-                        (style_after | WS_EX_TOOLWINDOW) & !WS_EX_NOACTIVATE
-                    } else {
-                        style_after | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                    };
-                    if expected_after != style_after {
-                        SetWindowLongPtrW(raw, GWL_EXSTYLE, expected_after);
-                        flags |= SWP_FRAMECHANGED;
+                    if windows_enforce_toast_styles(raw, interactive) {
+                        win_frame_changed = true;
                     }
+                    windows_disable_toast_dwm_chrome(raw);
                 }
 
-                let _ = window.set_always_on_top(true);
+                let fg = GetForegroundWindow();
+                let fg_above = windows_is_fg_above(raw, fg);
+
+                if show || win_interactive_changed || fg_above {
+                    let _ = window.set_always_on_top(true);
+                }
+
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if win_frame_changed {
+                    flags |= SWP_FRAMECHANGED;
+                }
 
                 // Only cycle HWND_NOTOPMOST -> HWND_TOPMOST when a foreground window is genuinely
                 // above our toast in Z-order; doing it unconditionally on every show can drop the
                 // overlay behind fullscreen DirectX/OpenGL/Vulkan games.
-                let fg = GetForegroundWindow();
-                if windows_is_fg_above(raw, fg) {
+                if fg_above {
                     SetWindowPos(
                         raw,
                         HWND_NOTOPMOST as *mut std::ffi::c_void,
@@ -1739,6 +1864,8 @@ pub fn run() {
             repositioning: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             override_redirect: AtomicBool::new(false),
+            #[cfg(target_os = "windows")]
+            win_interactive_mode: std::sync::atomic::AtomicU8::new(0),
             generation: std::sync::atomic::AtomicU64::new(0),
         })
         .manage(KickStreamState {
