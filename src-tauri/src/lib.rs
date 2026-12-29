@@ -682,7 +682,7 @@ async fn clear_overlay_toast(app: AppHandle) -> Result<(), String> {
         state.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut pending) = state.pending.lock() {
             *pending = None;
-        }
+        };
     }
     if let Some(window) = app.get_webview_window("alert-toast") {
         let _ = window.emit("overlay-toast-clear", ());
