@@ -1094,7 +1094,7 @@ export function createStandaloneController(
   if (viewRole === 'console' && state.youtubeInput && isTauriRuntime()) {
     connectYouTube(state.youtubeInput);
   }
-  if (viewRole === 'console' && state.kickInput) {
+  if (viewRole === 'console' && state.kickInput && isTauriRuntime()) {
     connectKick(state.kickInput);
   }
 

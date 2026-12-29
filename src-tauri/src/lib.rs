@@ -29,6 +29,8 @@ struct ToastState {
     pending: Mutex<Option<serde_json::Value>>,
     pending_reposition: Mutex<Option<serde_json::Value>>,
     repositioning: AtomicBool,
+    #[cfg(target_os = "linux")]
+    override_redirect: AtomicBool,
     generation: std::sync::atomic::AtomicU64,
 }
 
@@ -104,9 +106,102 @@ fn get_toast_bounds(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn is_linux_x11() -> bool {
+    if let Ok(backend) = std::env::var("GDK_BACKEND") {
+        if let Some(first) = backend.split(',').next() {
+            let trimmed = first.trim();
+            if trimmed.eq_ignore_ascii_case("x11") {
+                return true;
+            }
+            if trimmed.eq_ignore_ascii_case("wayland") {
+                return false;
+            }
+        }
+    }
+    std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_is_monitor_fullscreen(window: &WebviewWindow, monitor: &tauri::Monitor) -> bool {
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
+        fn GetClassNameW(
+            hwnd: *mut std::ffi::c_void,
+            class_name: *mut u16,
+            max_count: i32,
+        ) -> i32;
+    }
+
+    let own_hwnd = window
+        .hwnd()
+        .map(|h| h.0 as *mut std::ffi::c_void)
+        .unwrap_or(std::ptr::null_mut());
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() || fg == own_hwnd {
+            return false;
+        }
+
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(fg, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len > 0 && (class_len as usize) <= class_buf.len() {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+
+        let mut rect = WinRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(fg, &mut rect) == 0 {
+            return false;
+        }
+
+        let mon_pos = monitor.position();
+        let mon_size = monitor.size();
+        let mon_left = mon_pos.x;
+        let mon_top = mon_pos.y;
+        let mon_right = mon_left.saturating_add(mon_size.width as i32);
+        let mon_bottom = mon_top.saturating_add(mon_size.height as i32);
+
+        rect.left <= mon_left + 2
+            && rect.top <= mon_top + 2
+            && rect.right >= mon_right - 2
+            && rect.bottom >= mon_bottom - 2
+    }
+}
+
 fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
-    if let Some(monitor) = get_target_monitor(app) {
-        let (position, size) = get_toast_bounds(&monitor);
+    let target_bounds = get_target_monitor(app).map(|monitor| {
+        #[cfg(target_os = "windows")]
+        {
+            if windows_is_monitor_fullscreen(window, &monitor) {
+                return (*monitor.position(), *monitor.size());
+            }
+        }
+        get_toast_bounds(&monitor)
+    });
+
+    #[cfg(not(target_os = "windows"))]
+    if let Some((position, size)) = target_bounds {
         let pos_changed = window
             .outer_position()
             .map(|cur| cur.x != position.x || cur.y != position.y)
@@ -124,12 +219,16 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
     }
 
     let _ = window.set_skip_taskbar(true);
-    let _ = window.set_always_on_top(true);
 
     #[cfg(target_os = "linux")]
     {
-        fn apply_linux_toast_hints(window: &WebviewWindow, interactive: bool) {
-            use gtk::prelude::{GtkWindowExt, WidgetExt};
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+
+        fn apply_linux_toast_hints(
+            window: &WebviewWindow,
+            interactive: bool,
+            use_override_redirect: bool,
+        ) {
             if let Ok(gtk_win) = window.gtk_window() {
                 gtk_win.set_skip_taskbar_hint(true);
                 gtk_win.set_skip_pager_hint(true);
@@ -144,47 +243,89 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                         gtk::gdk::WindowTypeHint::Notification
                     });
                 }
+                if !gtk_win.is_realized() {
+                    gtk_win.realize();
+                }
                 if let Some(gdk_win) = gtk_win.window() {
+                    if !gtk_win.is_mapped() {
+                        gdk_win.set_override_redirect(use_override_redirect);
+                    }
                     gdk_win.set_accept_focus(interactive);
                     gdk_win.set_focus_on_map(interactive);
                 }
             }
         }
 
-        let was_visible = window.is_visible().unwrap_or(false);
-        // Set non-focusable hints BEFORE mapping so X11/XWayland WMs (KWin, Mutter, etc.) never steal focus
+        // On X11/XWayland, focused _NET_WM_STATE_FULLSCREEN windows sit above
+        // _NET_WM_STATE_ABOVE and WindowTypeHint::Notification. Using override_redirect
+        // for the click-through toast bypasses WM stacking and guarantees zero focus steal.
+        let want_override_redirect = is_linux_x11() && !interactive;
+        let state = app.state::<ToastState>();
+        let prev_override_redirect = state.override_redirect.load(Ordering::SeqCst);
+        let needs_remap = want_override_redirect != prev_override_redirect;
+
+        let mut was_visible = window.is_visible().unwrap_or(false);
+        if needs_remap {
+            let _ = window.hide();
+            was_visible = false;
+        }
+
         let _ = window.set_focusable(interactive);
         let _ = window.set_ignore_cursor_events(!interactive);
-        apply_linux_toast_hints(window, interactive);
+        apply_linux_toast_hints(window, interactive, want_override_redirect);
+        state
+            .override_redirect
+            .store(want_override_redirect, Ordering::SeqCst);
+        if !want_override_redirect {
+            let _ = window.set_always_on_top(true);
+        }
 
         if show && !was_visible {
             let _ = window.show();
-            // Re-apply stacking and input region after mapping on GTK/XWayland
-            apply_linux_toast_hints(window, interactive);
-            let _ = window.set_always_on_top(true);
+            // Re-apply geometry, hints, and input region after mapping (override_redirect
+            // windows are not adjusted by the WM and must be explicitly positioned and raised).
+            if let Some((position, size)) = target_bounds {
+                let pos_changed = window
+                    .outer_position()
+                    .map(|cur| cur.x != position.x || cur.y != position.y)
+                    .unwrap_or(true);
+                let size_changed = window
+                    .outer_size()
+                    .map(|cur| cur.width != size.width || cur.height != size.height)
+                    .unwrap_or(true);
+                if pos_changed {
+                    let _ = window.set_position(tauri::Position::Physical(position));
+                }
+                if size_changed {
+                    let _ = window.set_size(tauri::Size::Physical(size));
+                }
+            }
+            apply_linux_toast_hints(window, interactive, want_override_redirect);
+            if !want_override_redirect {
+                let _ = window.set_always_on_top(true);
+            }
             let _ = window.set_ignore_cursor_events(!interactive);
             let _ = window.set_focusable(interactive);
+            if let Ok(gtk_win) = window.gtk_window() {
+                if let Some(gdk_win) = gtk_win.window() {
+                    gdk_win.raise();
+                }
+            }
             if interactive {
                 let _ = window.set_focus();
             }
         } else if was_visible {
-            let _ = window.set_always_on_top(true);
+            if !want_override_redirect {
+                let _ = window.set_always_on_top(true);
+            }
             let _ = window.set_ignore_cursor_events(!interactive);
             let _ = window.set_focusable(interactive);
-            if interactive && show {
-                let _ = window.set_focus();
+            if let Ok(gtk_win) = window.gtk_window() {
+                if let Some(gdk_win) = gtk_win.window() {
+                    gdk_win.raise();
+                }
             }
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = window.set_ignore_cursor_events(!interactive);
-        let _ = window.set_focusable(interactive);
-
-        if show {
-            let _ = window.show();
-            if interactive {
+            if interactive && show {
                 let _ = window.set_focus();
             }
         }
@@ -192,6 +333,9 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(target_os = "windows")]
     {
+        let _ = window.set_ignore_cursor_events(!interactive);
+        let _ = window.set_focusable(interactive);
+
         if let Ok(hwnd) = window.hwnd() {
             const GWL_EXSTYLE: i32 = -20;
             const WS_EX_LAYERED: isize = 0x00080000;
@@ -200,12 +344,13 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
             const WS_EX_TOOLWINDOW: isize = 0x00000080;
             const WS_EX_NOACTIVATE: isize = 0x08000000;
             const HWND_TOPMOST: isize = -1;
+            const SW_SHOWNA: i32 = 8;
             const SWP_NOSIZE: u32 = 0x0001;
             const SWP_NOMOVE: u32 = 0x0002;
             const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_FRAMECHANGED: u32 = 0x0020;
             const SWP_SHOWWINDOW: u32 = 0x0040;
             const SWP_NOOWNERZORDER: u32 = 0x0200;
-            const SWP_FRAMECHANGED: u32 = 0x0020;
 
             extern "system" {
                 fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
@@ -223,6 +368,7 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                     cy: i32,
                     flags: u32,
                 ) -> i32;
+                fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
             }
 
             let raw = hwnd.0 as *mut std::ffi::c_void;
@@ -239,7 +385,8 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                         | WS_EX_TOOLWINDOW
                         | WS_EX_NOACTIVATE
                 };
-                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+
+                let mut flags = SWP_NOOWNERZORDER;
                 if !interactive {
                     flags |= SWP_NOACTIVATE;
                 }
@@ -250,7 +397,57 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                     SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
                     flags |= SWP_FRAMECHANGED;
                 }
-                SetWindowPos(raw, HWND_TOPMOST as *mut std::ffi::c_void, 0, 0, 0, 0, flags);
+
+                // Apply WS_EX_TOPMOST/WS_EX_NOACTIVATE before showing and use SW_SHOWNA
+                // so borderless/F11 fullscreen apps retain focus and stay below the toast.
+                if show {
+                    if interactive {
+                        let _ = window.show();
+                    } else {
+                        ShowWindow(raw, SW_SHOWNA);
+                    }
+                }
+
+                let (x, y, cx, cy) = match target_bounds {
+                    Some((pos, size)) => (pos.x, pos.y, size.width as i32, size.height as i32),
+                    None => {
+                        flags |= SWP_NOMOVE | SWP_NOSIZE;
+                        (0, 0, 0, 0)
+                    }
+                };
+
+                SetWindowPos(
+                    raw,
+                    HWND_TOPMOST as *mut std::ffi::c_void,
+                    x,
+                    y,
+                    cx,
+                    cy,
+                    flags,
+                );
+
+                if show && interactive {
+                    let _ = window.set_focus();
+                }
+            }
+        } else if show {
+            let _ = window.show();
+            if interactive {
+                let _ = window.set_focus();
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_ignore_cursor_events(!interactive);
+        let _ = window.set_focusable(interactive);
+
+        if show {
+            let _ = window.show();
+            if interactive {
+                let _ = window.set_focus();
             }
         }
     }
@@ -292,7 +489,11 @@ fn create_toast_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     }
 
     let window = builder.build().map_err(|e| e.to_string())?;
-    sync_toast_geometry_and_topmost(app, &window, false);
+    let app_for_main = app.clone();
+    let win_for_main = window.clone();
+    let _ = app.run_on_main_thread(move || {
+        sync_toast_geometry_and_topmost(&app_for_main, &win_for_main, false);
+    });
     Ok(window)
 }
 
@@ -352,7 +553,12 @@ async fn show_overlay_toast(
         *pending = Some(payload.clone());
     }
 
-    sync_toast_geometry_and_topmost(&app, &window, true);
+    let app_for_main = app.clone();
+    let win_for_main = window.clone();
+    app.run_on_main_thread(move || {
+        sync_toast_geometry_and_topmost(&app_for_main, &win_for_main, true);
+    })
+    .map_err(|e| e.to_string())?;
     window
         .emit("overlay-toast", payload)
         .map_err(|e| e.to_string())?;
@@ -362,9 +568,13 @@ async fn show_overlay_toast(
 #[tauri::command]
 async fn keep_overlay_toast_on_top(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("alert-toast") {
-        if window.is_visible().unwrap_or(false) {
-            sync_toast_geometry_and_topmost(&app, &window, false);
-        }
+        let app_for_main = app.clone();
+        app.run_on_main_thread(move || {
+            if window.is_visible().unwrap_or(false) {
+                sync_toast_geometry_and_topmost(&app_for_main, &window, false);
+            }
+        })
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -381,17 +591,32 @@ async fn take_pending_toast(app: AppHandle) -> Result<Option<serde_json::Value>,
 
 #[tauri::command]
 async fn hide_overlay_toast(app: AppHandle, expected_generation: Option<u64>) -> Result<(), String> {
-    let state = app.state::<ToastState>();
-    if state.repositioning.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    if let Some(gen) = expected_generation {
-        if state.generation.load(Ordering::SeqCst) != gen {
+    {
+        let state = app.state::<ToastState>();
+        if state.repositioning.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if let Some(gen) = expected_generation {
+            if state.generation.load(Ordering::SeqCst) != gen {
+                return Ok(());
+            }
         }
     }
     if let Some(window) = app.get_webview_window("alert-toast") {
-        window.hide().map_err(|e| e.to_string())?;
+        let app_for_main = app.clone();
+        app.run_on_main_thread(move || {
+            let state = app_for_main.state::<ToastState>();
+            if state.repositioning.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(gen) = expected_generation {
+                if state.generation.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+            }
+            let _ = window.hide();
+        })
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -421,7 +646,12 @@ async fn start_overlay_reposition(
         *pending = Some(payload.clone());
     }
 
-    sync_toast_interactive_style(&app, &window, true, true);
+    let app_for_main = app.clone();
+    let win_for_main = window.clone();
+    app.run_on_main_thread(move || {
+        sync_toast_interactive_style(&app_for_main, &win_for_main, true, true);
+    })
+    .map_err(|e| e.to_string())?;
     window
         .emit("overlay-reposition-start", payload)
         .map_err(|e| e.to_string())?;
@@ -454,10 +684,14 @@ async fn finish_overlay_reposition(
     }
 
     if let Some(window) = app.get_webview_window("alert-toast") {
-        sync_toast_interactive_style(&app, &window, false, false);
-        if !has_active_alerts {
-            let _ = window.hide();
-        }
+        let app_for_main = app.clone();
+        app.run_on_main_thread(move || {
+            sync_toast_interactive_style(&app_for_main, &window, false, has_active_alerts);
+            if !has_active_alerts {
+                let _ = window.hide();
+            }
+        })
+        .map_err(|e| e.to_string())?;
     }
 
     if let Some(main_window) = app.get_webview_window("main") {
@@ -762,6 +996,9 @@ fn kick_start_stream(
             let token = match fetch_kick_realtime_token_sync(&cid) {
                 Ok(t) => t,
                 Err(err) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
                     consecutive_failures += 1;
                     emit_kick_status(
                         &app,
@@ -1094,9 +1331,15 @@ fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
                 .map(std::path::PathBuf::from)
                 .or_else(|| std::env::current_exe().ok())
                 .ok_or_else(|| "Could not resolve executable path".to_string())?;
+            let escaped_exec = exec_path
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$")
+                .replace('`', "\\`");
             let desktop_entry = format!(
                 "[Desktop Entry]\nType=Application\nName=NotifyChat\nComment=Private live chat alert monitor\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-                exec_path.display()
+                escaped_exec
             );
             std::fs::write(&path, desktop_entry).map_err(|e| e.to_string())?;
             return Ok(true);
@@ -1282,7 +1525,7 @@ async fn install_release_update(
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
-                "Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:NOTIFYCHAT_INSTALLER -ArgumentList '/S' -Wait; if (Test-Path $env:NOTIFYCHAT_EXE) { Start-Process -FilePath $env:NOTIFYCHAT_EXE }",
+                "Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:NOTIFYCHAT_INSTALLER -ArgumentList '/S' -Wait; Remove-Item -Force -ErrorAction SilentlyContinue $env:NOTIFYCHAT_INSTALLER; if (Test-Path $env:NOTIFYCHAT_EXE) { Start-Process -FilePath $env:NOTIFYCHAT_EXE }",
             ])
             .env("NOTIFYCHAT_INSTALLER", &temp_path)
             .env("NOTIFYCHAT_EXE", &current_exe)
@@ -1390,6 +1633,8 @@ pub fn run() {
             pending: Mutex::new(None),
             pending_reposition: Mutex::new(None),
             repositioning: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            override_redirect: AtomicBool::new(false),
             generation: std::sync::atomic::AtomicU64::new(0),
         })
         .manage(KickStreamState {

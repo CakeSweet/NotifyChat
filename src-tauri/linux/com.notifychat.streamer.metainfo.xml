@@ -4,8 +4,8 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-proprietary</project_license>
   <name>NotifyChat</name>
-  <summary>Private Twitch and YouTube live chat alert monitor with sound cues and screen overlays</summary>
-  <summary xml:lang="pt_BR">Monitor privado de alertas sonoros e popups para chats da Twitch e YouTube</summary>
+  <summary>Private Twitch, YouTube, and Kick live chat alert monitor with sound cues and screen overlays</summary>
+  <summary xml:lang="pt_BR">Monitor privado de alertas sonoros e popups para chats da Twitch, YouTube e Kick</summary>
   <developer id="com.notifychat">
     <name>NotifyChat</name>
   </developer>
@@ -24,6 +24,7 @@
   <keywords>
     <keyword>twitch</keyword>
     <keyword>youtube</keyword>
+    <keyword>kick</keyword>
     <keyword>chat</keyword>
     <keyword>alerts</keyword>
     <keyword>streamer</keyword>
@@ -31,11 +32,12 @@
     <keyword>notifications</keyword>
   </keywords>
   <description>
-    <p>NotifyChat is a desktop alert console for streamers that monitors Twitch and YouTube live chat in real time, triggering customizable sound cues and floating on-screen popup overlays without requiring login.</p>
-    <p xml:lang="pt_BR">O NotifyChat é um console de alertas para streamers que monitora os chats da Twitch e do YouTube em tempo real, disparando sons personalizáveis e notificações flutuantes na tela sem exigir login.</p>
+    <p>NotifyChat is a desktop alert console for streamers that monitors Twitch, YouTube, and Kick live chat in real time, triggering customizable sound cues and floating on-screen popup overlays without requiring login.</p>
+    <p xml:lang="pt_BR">O NotifyChat é um console de alertas para streamers que monitora os chats da Twitch, do YouTube e da Kick em tempo real, disparando sons personalizáveis e notificações flutuantes na tela sem exigir login.</p>
   </description>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.16" date="2026-12-29" />
     <release version="0.1.15" date="2026-12-28" />
     <release version="0.1.14" date="2026-12-28" />
     <release version="0.1.13" date="2026-12-28" />

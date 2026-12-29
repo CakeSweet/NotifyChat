@@ -134,9 +134,14 @@ html.toast-overlay-view #root {
 
 /* Transparent desktop overlay windows cannot blur OS pixels behind them; disabling backdrop-filter
    prevents WebKitGTK compositor damage-rect bugs where animated GIF emotes hide bottom-anchored cards. */
-html.toast-overlay-view [data-testid="overlay-alert-card"] {
+html.toast-overlay-view [data-testid="overlay-alert-card"],
+html.toast-overlay-view [data-testid="reposition-overlay"],
+html.toast-overlay-view [data-testid="reposition-draggable-card"] > div {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+html.toast-overlay-view [data-testid="overlay-alert-card"] {
   contain: layout style;
 }
 

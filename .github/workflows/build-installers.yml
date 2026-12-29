@@ -106,6 +106,7 @@ jobs:
           npx tsx --test src/shared/twitchEmotes.test.ts
           npx tsx --test src/shared/sevenTvEmotes.test.ts
           npx tsx --test src/shared/kickLive.test.ts
+          npx tsx --test src/shared/youtubeLive.test.ts
 
       - name: Configure updater signing
         id: updater
