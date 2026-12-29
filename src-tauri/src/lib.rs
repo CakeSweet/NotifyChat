@@ -123,7 +123,10 @@ fn is_linux_x11() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_is_monitor_fullscreen(window: &WebviewWindow, monitor: &tauri::Monitor) -> bool {
+fn windows_get_foreground_fullscreen_bounds(
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)> {
     #[repr(C)]
     struct WinRect {
         left: i32,
@@ -150,7 +153,7 @@ fn windows_is_monitor_fullscreen(window: &WebviewWindow, monitor: &tauri::Monito
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_null() || fg == own_hwnd {
-            return false;
+            return None;
         }
 
         let mut class_buf = [0u16; 64];
@@ -161,7 +164,7 @@ fn windows_is_monitor_fullscreen(window: &WebviewWindow, monitor: &tauri::Monito
                 class_name.as_str(),
                 "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
             ) {
-                return false;
+                return None;
             }
         }
 
@@ -172,33 +175,70 @@ fn windows_is_monitor_fullscreen(window: &WebviewWindow, monitor: &tauri::Monito
             bottom: 0,
         };
         if GetWindowRect(fg, &mut rect) == 0 {
-            return false;
+            return None;
         }
 
-        let mon_pos = monitor.position();
-        let mon_size = monitor.size();
-        let mon_left = mon_pos.x;
-        let mon_top = mon_pos.y;
-        let mon_right = mon_left.saturating_add(mon_size.width as i32);
-        let mon_bottom = mon_top.saturating_add(mon_size.height as i32);
+        let monitors = app.available_monitors().ok()?;
+        for monitor in monitors {
+            let mon_pos = monitor.position();
+            let mon_size = monitor.size();
+            let mon_left = mon_pos.x;
+            let mon_top = mon_pos.y;
+            let mon_right = mon_left.saturating_add(mon_size.width as i32);
+            let mon_bottom = mon_top.saturating_add(mon_size.height as i32);
 
-        rect.left <= mon_left + 2
-            && rect.top <= mon_top + 2
-            && rect.right >= mon_right - 2
-            && rect.bottom >= mon_bottom - 2
+            if rect.left <= mon_left + 2
+                && rect.top <= mon_top + 2
+                && rect.right >= mon_right - 2
+                && rect.bottom >= mon_bottom - 2
+            {
+                // Leave 1px off the bottom edge so Windows DWM does not classify the
+                // transparent WebView2 overlay itself as a competing fullscreen swapchain.
+                let safe_height = mon_size.height.saturating_sub(1).max(1);
+                return Some((
+                    *mon_pos,
+                    tauri::PhysicalSize::new(mon_size.width, safe_height),
+                ));
+            }
+        }
+
+        None
     }
 }
 
-fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
-    let target_bounds = get_target_monitor(app).map(|monitor| {
-        #[cfg(target_os = "windows")]
-        {
-            if windows_is_monitor_fullscreen(window, &monitor) {
-                return (*monitor.position(), *monitor.size());
-            }
+#[cfg(target_os = "windows")]
+unsafe fn windows_is_fg_above(
+    own_hwnd: *mut std::ffi::c_void,
+    fg_hwnd: *mut std::ffi::c_void,
+) -> bool {
+    const GW_HWNDNEXT: u32 = 2;
+    extern "system" {
+        fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
+    }
+
+    if fg_hwnd.is_null() || fg_hwnd == own_hwnd {
+        return false;
+    }
+
+    let mut cur = GetWindow(fg_hwnd, GW_HWNDNEXT);
+    let mut steps = 0usize;
+    while !cur.is_null() && steps < 256 {
+        if cur == own_hwnd {
+            return true;
         }
-        get_toast_bounds(&monitor)
-    });
+        cur = GetWindow(cur, GW_HWNDNEXT);
+        steps += 1;
+    }
+    false
+}
+
+fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interactive: bool, show: bool) {
+    #[cfg(target_os = "windows")]
+    let target_bounds = windows_get_foreground_fullscreen_bounds(app, window)
+        .or_else(|| get_target_monitor(app).map(|monitor| get_toast_bounds(&monitor)));
+
+    #[cfg(not(target_os = "windows"))]
+    let target_bounds = get_target_monitor(app).map(|monitor| get_toast_bounds(&monitor));
 
     #[cfg(not(target_os = "windows"))]
     if let Some((position, size)) = target_bounds {
@@ -333,9 +373,6 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
 
     #[cfg(target_os = "windows")]
     {
-        let _ = window.set_ignore_cursor_events(!interactive);
-        let _ = window.set_focusable(interactive);
-
         if let Ok(hwnd) = window.hwnd() {
             const GWL_EXSTYLE: i32 = -20;
             const WS_EX_LAYERED: isize = 0x00080000;
@@ -344,7 +381,7 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
             const WS_EX_TOOLWINDOW: isize = 0x00000080;
             const WS_EX_NOACTIVATE: isize = 0x08000000;
             const HWND_TOPMOST: isize = -1;
-            const SW_SHOWNA: i32 = 8;
+            const HWND_NOTOPMOST: isize = -2;
             const SWP_NOSIZE: u32 = 0x0001;
             const SWP_NOMOVE: u32 = 0x0002;
             const SWP_NOACTIVATE: u32 = 0x0010;
@@ -353,6 +390,7 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
             const SWP_NOOWNERZORDER: u32 = 0x0200;
 
             extern "system" {
+                fn GetForegroundWindow() -> *mut std::ffi::c_void;
                 fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
                 fn SetWindowLongPtrW(
                     hwnd: *mut std::ffi::c_void,
@@ -368,7 +406,6 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                     cy: i32,
                     flags: u32,
                 ) -> i32;
-                fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
             }
 
             let raw = hwnd.0 as *mut std::ffi::c_void;
@@ -398,13 +435,15 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                     flags |= SWP_FRAMECHANGED;
                 }
 
-                // Apply WS_EX_TOPMOST/WS_EX_NOACTIVATE before showing and use SW_SHOWNA
-                // so borderless/F11 fullscreen apps retain focus and stay below the toast.
+                // Call window.show() AFTER applying WS_EX_NOACTIVATE so Windows does not
+                // steal focus from fullscreen apps while wry/WebView2 still marks its
+                // ICoreWebView2Controller as visible (put_IsVisible(TRUE)).
                 if show {
-                    if interactive {
-                        let _ = window.show();
-                    } else {
-                        ShowWindow(raw, SW_SHOWNA);
+                    let _ = window.show();
+                    let style_after = GetWindowLongPtrW(raw, GWL_EXSTYLE);
+                    if style_after != desired_style {
+                        SetWindowLongPtrW(raw, GWL_EXSTYLE, desired_style);
+                        flags |= SWP_FRAMECHANGED;
                     }
                 }
 
@@ -415,6 +454,22 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                         (0, 0, 0, 0)
                     }
                 };
+
+                // Re-promote through HWND_NOTOPMOST -> HWND_TOPMOST when showing or when
+                // the foreground fullscreen app sits above our overlay in the topmost band.
+                let fg = GetForegroundWindow();
+                let needs_promote = show || windows_is_fg_above(raw, fg);
+                if needs_promote {
+                    SetWindowPos(
+                        raw,
+                        HWND_NOTOPMOST as *mut std::ffi::c_void,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
 
                 SetWindowPos(
                     raw,
@@ -431,6 +486,8 @@ fn sync_toast_interactive_style(app: &AppHandle, window: &WebviewWindow, interac
                 }
             }
         } else if show {
+            let _ = window.set_ignore_cursor_events(!interactive);
+            let _ = window.set_focusable(interactive);
             let _ = window.show();
             if interactive {
                 let _ = window.set_focus();
