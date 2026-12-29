@@ -32,7 +32,7 @@ type UpdateState =
   | { kind: 'downloading'; percent: number }
   | { kind: 'installing' }
   | { kind: 'upToDate' }
-  | { kind: 'error' };
+  | { kind: 'error'; detail?: string };
 
 interface UpdateButtonProps {
   language: AppLanguage;
@@ -412,7 +412,7 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
           await openExternal(fallbackUrl);
           return;
         }
-        if (mountedRef.current) setState({ kind: 'error' });
+        if (mountedRef.current) setState({ kind: 'error', detail: message });
       } finally {
         unlisten?.();
       }
@@ -447,8 +447,11 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
         }
       });
 
-      const { relaunch } = await import('@tauri-apps/plugin-process');
-      await relaunch();
+      const platformInfo = await fetchPlatformInfo();
+      if (platformInfo?.os !== 'windows') {
+        const { relaunch } = await import('@tauri-apps/plugin-process');
+        await relaunch();
+      }
     } catch (error) {
       console.error('Native update install failed, trying release asset fallback', error);
       const platformInfo = await fetchPlatformInfo();
@@ -473,7 +476,9 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
         }
         return;
       }
-      if (mountedRef.current) setState({ kind: 'error' });
+      if (mountedRef.current) {
+        setState({ kind: 'error', detail: String(error ?? '') });
+      }
     }
   }, [checkForUpdate, fetchPlatformInfo, checkGitHubRelease, installAssetUpdate]);
 
@@ -540,7 +545,7 @@ export function UpdateButton({ language, enabled }: UpdateButtonProps) {
           }
         }}
         disabled={busy}
-        title={tr.updater.check}
+        title={state.kind === 'error' && state.detail ? state.detail : tr.updater.check}
         className={`relative inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors disabled:cursor-wait disabled:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${tone}`}
       >
         <Icon className={`h-3.5 w-3.5 shrink-0 ${busy ? 'animate-spin' : ''}`} />

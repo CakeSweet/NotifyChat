@@ -1680,6 +1680,20 @@ fn spawn_linux_detached(
     Ok(())
 }
 
+fn prepare_app_for_update_exit(app: &AppHandle) {
+    stop_kick_stream_inner(&app.state::<KickStreamState>());
+    if let Some(toast) = app.get_webview_window("alert-toast") {
+        let _ = toast.close();
+    }
+    if let Some(hud) = app.get_webview_window("alert-hud") {
+        let _ = hud.close();
+    }
+    app.state::<TrayState>()
+        .is_quitting
+        .store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
 #[tauri::command]
 async fn install_release_update(
     app: AppHandle,
@@ -1746,26 +1760,51 @@ async fn install_release_update(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let current_pid = std::process::id().to_string();
+        let ps_script = concat!(
+            "$pidToWait = [int]$env:NOTIFYCHAT_PID; ",
+            "try { Wait-Process -Id $pidToWait -Timeout 12 -ErrorAction SilentlyContinue } catch {}; ",
+            "if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { ",
+            "  Stop-Process -Id $pidToWait -Force -ErrorAction SilentlyContinue; ",
+            "  Start-Sleep -Milliseconds 800 ",
+            "}; ",
+            "Start-Sleep -Milliseconds 700; ",
+            "$exitCode = 1; ",
+            "for ($attempt = 0; $attempt -lt 2; $attempt++) { ",
+            "  try { ",
+            "    $proc = Start-Process -FilePath $env:NOTIFYCHAT_INSTALLER -ArgumentList '/P' -Wait -PassThru; ",
+            "    if ($null -ne $proc) { $exitCode = $proc.ExitCode } ",
+            "  } catch { $exitCode = 1 }; ",
+            "  if ($exitCode -eq 0) { break }; ",
+            "  Start-Sleep -Milliseconds 1500 ",
+            "}; ",
+            "Remove-Item -Force -ErrorAction SilentlyContinue $env:NOTIFYCHAT_INSTALLER; ",
+            "if (Test-Path $env:NOTIFYCHAT_EXE) { ",
+            "  Start-Process -FilePath $env:NOTIFYCHAT_EXE ",
+            "}"
+        );
 
         Command::new("powershell")
             .args([
                 "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
-                "Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:NOTIFYCHAT_INSTALLER -ArgumentList '/S' -Wait; Remove-Item -Force -ErrorAction SilentlyContinue $env:NOTIFYCHAT_INSTALLER; if (Test-Path $env:NOTIFYCHAT_EXE) { Start-Process -FilePath $env:NOTIFYCHAT_EXE }",
+                ps_script,
             ])
             .env("NOTIFYCHAT_INSTALLER", &temp_path)
             .env("NOTIFYCHAT_EXE", &current_exe)
-            .creation_flags(CREATE_NO_WINDOW)
+            .env("NOTIFYCHAT_PID", &current_pid)
+            .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
 
-        app.state::<TrayState>()
-            .is_quitting
-            .store(true, Ordering::SeqCst);
-        app.exit(0);
+        prepare_app_for_update_exit(&app);
         return Ok(());
     }
 
@@ -1786,10 +1825,7 @@ async fn install_release_update(
                 appimage_path.as_os_str(),
             )?;
 
-            app.state::<TrayState>()
-                .is_quitting
-                .store(true, Ordering::SeqCst);
-            app.exit(0);
+            prepare_app_for_update_exit(&app);
             return Ok(());
         }
 
@@ -1805,10 +1841,7 @@ async fn install_release_update(
                 current_exe.as_os_str(),
             )?;
 
-            app.state::<TrayState>()
-                .is_quitting
-                .store(true, Ordering::SeqCst);
-            app.exit(0);
+            prepare_app_for_update_exit(&app);
             return Ok(());
         }
 
@@ -1824,10 +1857,7 @@ async fn install_release_update(
                 current_exe.as_os_str(),
             )?;
 
-            app.state::<TrayState>()
-                .is_quitting
-                .store(true, Ordering::SeqCst);
-            app.exit(0);
+            prepare_app_for_update_exit(&app);
             return Ok(());
         }
 
